@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use crate::domain::model::AnalyzeRequest;
@@ -25,19 +26,24 @@ impl MockProvider {
 }
 
 impl VisionProvider for MockProvider {
-    async fn analyze(&self, request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError> {
-        self.requests
-            .lock()
-            .map_err(|error| ProviderError::Internal(error.to_string()))?
-            .push(request);
+    fn analyze(
+        &self,
+        request: AnalyzeRequest,
+    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send {
+        async move {
+            self.requests
+                .lock()
+                .map_err(|error| ProviderError::Internal(error.to_string()))?
+                .push(request);
 
-        Ok(ProviderOutput {
-            text: "mock result".to_owned(),
-            structured: None,
-            usage: Some(Usage::default()),
-            model_id: MOCK_MODEL_ID.to_owned(),
-            latency_ms: 0,
-        })
+            Ok(ProviderOutput {
+                text: "mock result".to_owned(),
+                structured: None,
+                usage: Some(Usage::default()),
+                model_id: MOCK_MODEL_ID.to_owned(),
+                latency_ms: 0,
+            })
+        }
     }
 
     fn capabilities(&self) -> Capabilities {

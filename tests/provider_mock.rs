@@ -17,6 +17,17 @@ fn request() -> AnalyzeRequest {
     }
 }
 
+fn assert_send<T: Send>(_: T) {}
+
+fn analyze_future_is_send<P: VisionProvider>(provider: &P) {
+    assert_send(provider.analyze(request()));
+}
+
+#[test]
+fn analyze_future_is_send_for_any_provider() {
+    analyze_future_is_send(&MockProvider::new());
+}
+
 #[tokio::test]
 async fn mock_provider_returns_fixed_output_and_records_request() {
     let provider = MockProvider::new();

@@ -29,12 +29,10 @@ pub enum ProviderKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GenerationOptions {
-    #[serde(default)]
     pub temperature: f32,
-    #[serde(default)]
     pub max_tokens: u32,
-    #[serde(default)]
     pub num_ctx: u32,
 }
 

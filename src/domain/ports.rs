@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use crate::domain::model::AnalyzeRequest;
 use serde::{Deserialize, Serialize};
 
@@ -43,10 +45,11 @@ pub struct ProviderOutput {
     pub latency_ms: u64,
 }
 
-// The domain contract mandates `async fn`; auto-trait bounds on the future are
-// not needed by the in-process adapters that implement this port.
-#[allow(async_fn_in_trait)]
+// The future must be Send so callers can spawn provider work in HTTP handlers.
 pub trait VisionProvider: Send + Sync {
-    async fn analyze(&self, request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError>;
+    fn analyze(
+        &self,
+        request: AnalyzeRequest,
+    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send;
     fn capabilities(&self) -> Capabilities;
 }
