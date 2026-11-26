@@ -1,0 +1,262 @@
+//! Ollama's native `/api/chat` vision provider.
+//!
+//! The adapter only translates a domain request into an Ollama request and maps
+//! the response back to a `ProviderOutput`. Policy and validation stay in the
+//! domain/application layers.
+
+use std::future::Future;
+use std::time::Instant;
+
+use base64::Engine as _;
+use reqwest::Client;
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::domain::model::{AnalyzeRequest, VisionTask};
+use crate::domain::ports::{Capabilities, ProviderError, ProviderOutput, Usage, VisionProvider};
+use crate::domain::validator::{INVOICE_SCHEMA_ID, RECEIPT_SCHEMA_ID};
+
+const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+
+const DEFAULT_NUM_CTX: u32 = 8192;
+const DEFAULT_MAX_TOKENS: u32 = 256;
+const DEFAULT_TEMPERATURE: f32 = 0.0;
+const DEFAULT_KEEP_ALIVE: &str = "10m";
+
+const INVOICE_SCHEMA: &str = include_str!("../../../../schemas/invoice_v1.json");
+const RECEIPT_SCHEMA: &str = include_str!("../../../../schemas/receipt_v1.json");
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OllamaConfig {
+    pub num_ctx: u32,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub keep_alive: String,
+}
+
+impl Default for OllamaConfig {
+    fn default() -> Self {
+        Self {
+            num_ctx: DEFAULT_NUM_CTX,
+            max_tokens: DEFAULT_MAX_TOKENS,
+            temperature: DEFAULT_TEMPERATURE,
+            keep_alive: DEFAULT_KEEP_ALIVE.to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OllamaProvider {
+    base_url: String,
+    model: String,
+    client: Client,
+    config: OllamaConfig,
+}
+
+impl OllamaProvider {
+    pub fn new(base_url: String, model: String, client: Client) -> Self {
+        Self::with_config(base_url, model, client, OllamaConfig::default())
+    }
+
+    pub fn with_config(
+        base_url: String,
+        model: String,
+        client: Client,
+        config: OllamaConfig,
+    ) -> Self {
+        Self {
+            base_url,
+            model,
+            client,
+            config,
+        }
+    }
+
+    pub fn endpoint(&self) -> Result<String, ProviderError> {
+        let base = self.base_url.trim_end_matches('/');
+        if base.is_empty() {
+            return Err(ProviderError::Config("ollama base URL is empty".to_owned()));
+        }
+        Ok(format!("{base}/api/chat"))
+    }
+
+    fn schema_for(schema_id: &str) -> Result<&'static str, ProviderError> {
+        match schema_id {
+            INVOICE_SCHEMA_ID => Ok(INVOICE_SCHEMA),
+            RECEIPT_SCHEMA_ID => Ok(RECEIPT_SCHEMA),
+            _ => Err(ProviderError::Unsupported(format!(
+                "unknown schema id: {schema_id}"
+            ))),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ChatMessage {
+    role: &'static str,
+    // Serialized before `content` so images precede the text in the request body.
+    images: Vec<String>,
+    content: String,
+}
+
+#[derive(Serialize)]
+struct ChatOptions {
+    num_ctx: u32,
+    temperature: f32,
+    num_predict: u32,
+}
+
+#[derive(Serialize)]
+struct ChatRequest<'a> {
+    model: &'a str,
+    messages: Vec<ChatMessage>,
+    stream: bool,
+    keep_alive: &'a str,
+    options: ChatOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct ChatMessageResponse {
+    content: String,
+}
+
+#[derive(serde::Deserialize)]
+struct ChatResponse {
+    message: ChatMessageResponse,
+    #[serde(default)]
+    prompt_eval_count: u32,
+    #[serde(default)]
+    eval_count: u32,
+    #[serde(default)]
+    total_duration: u64,
+}
+
+fn status_error(status: reqwest::StatusCode, detail: &str) -> ProviderError {
+    match status.as_u16() {
+        401 | 403 => ProviderError::Config(format!("ollama auth failure HTTP {status}: {detail}")),
+        429 => ProviderError::Request(format!("ollama rate limited HTTP {status}: {detail}")),
+        500..=599 => {
+            ProviderError::Internal(format!("ollama server error HTTP {status}: {detail}"))
+        }
+        _ => ProviderError::Request(format!("ollama returned HTTP {status}: {detail}")),
+    }
+}
+
+fn build_request<'a>(
+    model: &'a str,
+    request: &AnalyzeRequest,
+    config: &'a OllamaConfig,
+) -> Result<ChatRequest<'a>, ProviderError> {
+    if request.image.bytes.len() > MAX_IMAGE_BYTES {
+        return Err(ProviderError::Config(format!(
+            "image exceeds ollama limit of {MAX_IMAGE_BYTES} bytes"
+        )));
+    }
+
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&request.image.bytes);
+    let structured = request.task == VisionTask::DocumentExtraction && request.schema_id.is_some();
+    let (content, format) = match request.schema_id.as_deref() {
+        Some(schema_id) if structured => {
+            let schema = OllamaProvider::schema_for(schema_id)?;
+            let schema_value: Value = serde_json::from_str(schema).map_err(|error| {
+                ProviderError::Internal(format!("invalid embedded schema: {error}"))
+            })?;
+            let prompt = format!(
+                "{}\nReturn a single JSON object matching this schema:\n{schema}",
+                request.prompt
+            );
+            (prompt, Some(schema_value))
+        }
+        _ => (request.prompt.clone(), None),
+    };
+
+    Ok(ChatRequest {
+        model,
+        messages: vec![ChatMessage {
+            role: "user",
+            images: vec![encoded],
+            content,
+        }],
+        stream: false,
+        keep_alive: &config.keep_alive,
+        options: ChatOptions {
+            num_ctx: config.num_ctx,
+            temperature: config.temperature,
+            num_predict: config.max_tokens,
+        },
+        format,
+    })
+}
+
+impl VisionProvider for OllamaProvider {
+    fn analyze(
+        &self,
+        request: AnalyzeRequest,
+    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send {
+        async move {
+            let started = Instant::now();
+            let body = build_request(&self.model, &request, &self.config)?;
+
+            let response = self
+                .client
+                .post(self.endpoint()?)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|error| ProviderError::Request(error.to_string()))?;
+
+            let status = response.status();
+            let text = response
+                .text()
+                .await
+                .map_err(|error| ProviderError::Request(error.to_string()))?;
+            if !status.is_success() {
+                return Err(status_error(status, &text));
+            }
+
+            let parsed: ChatResponse = serde_json::from_str(&text).map_err(|error| {
+                ProviderError::InvalidResponse(format!("invalid JSON: {error}"))
+            })?;
+
+            let structured = if body.format.is_some() {
+                let value: Value =
+                    serde_json::from_str(&parsed.message.content).map_err(|error| {
+                        ProviderError::InvalidResponse(format!(
+                            "invalid structured output: {error}"
+                        ))
+                    })?;
+                Some(value)
+            } else {
+                None
+            };
+
+            let latency_ms = if parsed.total_duration > 0 {
+                parsed.total_duration / 1_000_000
+            } else {
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+            };
+
+            Ok(ProviderOutput {
+                text: parsed.message.content,
+                structured,
+                usage: Some(Usage {
+                    prompt_tokens: parsed.prompt_eval_count,
+                    completion_tokens: parsed.eval_count,
+                    total_tokens: parsed.prompt_eval_count.saturating_add(parsed.eval_count),
+                }),
+                model_id: self.model.clone(),
+                latency_ms,
+            })
+        }
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            supports_structured_output: true,
+            supports_streaming: false,
+            max_image_bytes: MAX_IMAGE_BYTES,
+        }
+    }
+}
