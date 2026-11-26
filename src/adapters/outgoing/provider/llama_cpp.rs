@@ -57,22 +57,36 @@ impl LlamaCppProvider {
         Ok(format!("{base}{path}"))
     }
 
-    /// Probes both llama-server capability endpoints; either may report image
-    /// support, and a failure in either is surfaced rather than guessed at.
+    /// Probes both llama-server capability endpoints, using whichever one can
+    /// be read. An error is returned only when neither endpoint succeeds.
     pub fn probe_capabilities(
         &self,
     ) -> impl Future<Output = Result<LlamaCapabilities, ProviderError>> + Send {
         async move {
-            let models = self.get_json("/v1/models").await?;
-            let props = self.get_json("/props").await?;
-            let from_models = parse_models_capabilities_value(&models);
-            let from_props = parse_props_capabilities_value(&props);
-            Ok(LlamaCapabilities {
-                vision: from_models.vision || from_props.vision,
-                structured_output: from_models.structured_output && from_props.structured_output,
-                streaming: false,
-                model_ids: from_models.model_ids,
-            })
+            let models = self.get_json("/v1/models").await;
+            let props = self.get_json("/props").await;
+            match (models, props) {
+                (Err(models_error), Err(props_error)) => {
+                    Err(probe_error(models_error, props_error))
+                }
+                (Ok(models), Err(_)) => Ok(parse_models_capabilities_value(&models)),
+                (Err(_), Ok(props)) => Ok(parse_props_capabilities_value(&props)),
+                (Ok(models), Ok(props)) => {
+                    let from_models = parse_models_capabilities_value(&models);
+                    let from_props = parse_props_capabilities_value(&props);
+                    Ok(LlamaCapabilities {
+                        vision: from_models.vision || from_props.vision,
+                        structured_output: from_models.structured_output
+                            || from_props.structured_output,
+                        streaming: false,
+                        model_ids: if from_models.model_ids.is_empty() {
+                            from_props.model_ids
+                        } else {
+                            from_models.model_ids
+                        },
+                    })
+                }
+            }
         }
     }
 
@@ -184,6 +198,17 @@ struct ChatResponse {
     usage: Option<OpenAiUsage>,
 }
 
+fn probe_error(models: ProviderError, props: ProviderError) -> ProviderError {
+    let detail = format!("/v1/models: {models}; /props: {props}");
+    match models {
+        ProviderError::Config(_) => ProviderError::Config(detail),
+        ProviderError::Request(_) => ProviderError::Request(detail),
+        ProviderError::InvalidResponse(_) => ProviderError::InvalidResponse(detail),
+        ProviderError::Unsupported(_) => ProviderError::Unsupported(detail),
+        ProviderError::Internal(_) => ProviderError::Internal(detail),
+    }
+}
+
 fn status_error(status: reqwest::StatusCode, detail: &str) -> ProviderError {
     match status.as_u16() {
         401 | 403 => {
@@ -257,6 +282,30 @@ fn build_request<'a>(
     })
 }
 
+fn declared_formats_support_structured(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_array).is_some_and(|formats| {
+        formats.iter().any(|format| {
+            matches!(
+                format.as_str(),
+                Some("structured_output" | "json_schema" | "json_object")
+            )
+        })
+    })
+}
+
+fn payload_supports_structured_output(value: &Value) -> bool {
+    value
+        .get("supports_structured_output")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || value
+            .get("supports_response_format")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || declared_formats_support_structured(value.get("capabilities"))
+        || declared_formats_support_structured(value.get("response_formats"))
+}
+
 fn modality_has_image(value: Option<&Value>) -> bool {
     match value {
         Some(Value::Array(items)) => items.iter().any(|item| item.as_str() == Some("image")),
@@ -300,9 +349,14 @@ fn parse_models_capabilities_value(value: &Value) -> LlamaCapabilities {
                 )
             })
         });
+    let structured_output = payload_supports_structured_output(value)
+        || value
+            .get("data")
+            .and_then(Value::as_array)
+            .is_some_and(|models| models.iter().any(payload_supports_structured_output));
     LlamaCapabilities {
         vision,
-        structured_output: true,
+        structured_output,
         streaming: false,
         model_ids,
     }
@@ -322,7 +376,7 @@ fn parse_props_capabilities_value(value: &Value) -> LlamaCapabilities {
         .unwrap_or_default();
     LlamaCapabilities {
         vision: modality_has_image(value.get("modalities")),
-        structured_output: true,
+        structured_output: payload_supports_structured_output(value),
         streaming: false,
         model_ids,
     }

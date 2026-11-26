@@ -346,3 +346,120 @@ async fn llama_cpp_probe_capabilities_reads_models_and_props() {
     assert!(provider.capabilities().max_image_bytes > 0);
     provider.capabilities();
 }
+
+#[test]
+fn structured_output_defaults_false_without_payload_signal() {
+    assert!(!parse_models_capabilities("{}").structured_output);
+    assert!(!parse_models_capabilities("not json").structured_output);
+    assert!(!parse_models_capabilities(r#"{"data":[{"id":"gemma"}]}"#).structured_output);
+    assert!(!parse_props_capabilities("{}").structured_output);
+    assert!(!parse_props_capabilities("not json").structured_output);
+    assert!(
+        !parse_props_capabilities(r#"{"modalities":{"text":true,"image":true}}"#).structured_output
+    );
+}
+
+#[test]
+fn structured_output_is_derived_from_capability_payload() {
+    let from_models =
+        parse_models_capabilities(r#"{"data":[{"id":"gemma","supports_response_format":true}]}"#);
+    assert!(from_models.structured_output);
+
+    let from_props = parse_props_capabilities(
+        r#"{"modalities":{"text":true},"supports_structured_output":true}"#,
+    );
+    assert!(from_props.structured_output);
+}
+
+#[tokio::test]
+async fn probe_uses_props_when_models_endpoint_fails() {
+    let server = MockServer::start_async().await;
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/models");
+        then.status(404);
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/props");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(
+                r#"{"model_path":"gemma.gguf","modalities":{"text":true,"image":true},"supports_structured_output":true}"#,
+            );
+    });
+    let probed = llama_provider(server.base_url())
+        .probe_capabilities()
+        .await
+        .unwrap();
+    assert!(probed.vision);
+    assert!(probed.structured_output);
+    assert_eq!(probed.model_ids, vec!["gemma.gguf"]);
+}
+
+#[tokio::test]
+async fn probe_uses_models_when_props_endpoint_fails() {
+    let server = MockServer::start_async().await;
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/models");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(
+                r#"{"data":[{"id":"gemma","supports_response_format":true,"architecture":{"input_modalities":["text","image"]}}]}"#,
+            );
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/props");
+        then.status(500);
+    });
+    let probed = llama_provider(server.base_url())
+        .probe_capabilities()
+        .await
+        .unwrap();
+    assert!(probed.vision);
+    assert!(probed.structured_output);
+    assert_eq!(probed.model_ids, vec!["gemma"]);
+}
+
+#[tokio::test]
+async fn probe_keeps_unknown_structured_output_false_when_one_endpoint_fails() {
+    let server = MockServer::start_async().await;
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/models");
+        then.status(404);
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/props");
+        then.status(200)
+            .header("content-type", "application/json")
+            .body(r#"{"modalities":{"text":true,"image":false}}"#);
+    });
+    let probed = llama_provider(server.base_url())
+        .probe_capabilities()
+        .await
+        .unwrap();
+    assert!(!probed.vision);
+    assert!(!probed.structured_output);
+}
+
+#[tokio::test]
+async fn probe_errors_only_when_both_endpoints_fail() {
+    let server = MockServer::start_async().await;
+    server.mock(|when, then| {
+        when.method(GET).path("/v1/models");
+        then.status(404);
+    });
+    server.mock(|when, then| {
+        when.method(GET).path("/props");
+        then.status(500);
+    });
+    let error = llama_provider(server.base_url())
+        .probe_capabilities()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ProviderError::Request(_) | ProviderError::Internal(_)
+        ),
+        "{error:?}"
+    );
+}
