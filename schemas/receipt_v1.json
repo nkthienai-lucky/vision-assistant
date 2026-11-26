@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vision-assistant:schemas:receipt_v1",
+  "title": "receipt_v1",
+  "type": "object",
+  "required": ["document_type", "supplier_name", "issue_date", "total_amount", "currency"],
+  "additionalProperties": true,
+  "properties": {
+    "document_type": { "const": "receipt_vn" },
+    "supplier_name": { "type": "string" },
+    "issue_date": { "type": "string" },
+    "total_amount": { "type": ["string", "number"] },
+    "currency": { "type": "string" }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vision-assistant:schemas:invoice_v1",
+  "title": "invoice_v1",
+  "type": "object",
+  "required": ["document_type", "supplier_name", "issue_date", "total_amount", "currency"],
+  "additionalProperties": true,
+  "properties": {
+    "document_type": { "const": "invoice_vn" },
+    "supplier_name": { "type": "string" },
+    "issue_date": { "type": "string" },
+    "total_amount": { "type": ["string", "number"] },
+    "currency": { "type": "string" },
+    "tax_id": { "type": ["string", "null"], "pattern": "^([0-9]{10}|[0-9]{13})$" },
+    "invoice_no": { "type": ["string", "null"] },
+    "subtotal": { "type": ["string", "number", "null"] },
+    "vat_rate": { "type": ["string", "number", "null"] },
+    "vat_amount": { "type": ["string", "number", "null"] },
+    "line_items": { "type": ["array", "null"] },
+    "buyer_name": { "type": ["string", "null"] }
+  }
+}

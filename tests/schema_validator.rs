@@ -1,0 +1,210 @@
+use vision_assistant::domain::validator::{ValidationError, validate_document};
+
+fn valid_invoice() -> serde_json::Value {
+    serde_json::json!({
+      "document_type":"invoice_vn",
+      "supplier_name":"Công ty ABC",
+      "tax_id":"0123456789",
+      "invoice_no":"HD-001",
+      "issue_date":"2026-11-26",
+      "subtotal":1_000_000,
+      "vat_rate":"8",
+      "vat_amount":80_000,
+      "line_items":[{"name":"widget","quantity":2}],
+      "buyer_name":"Người mua",
+      "total_amount":1_080_000,
+      "currency":"VND"
+    })
+}
+
+#[test]
+fn normalizes_vietnamese_date_and_amount() {
+    let value = serde_json::json!({
+      "document_type":"invoice_vn",
+      "supplier_name":"Công ty ABC",
+      "tax_id":"0123456789",
+      "issue_date":"26/11/2026",
+      "total_amount":"1.250.000đ",
+      "currency":"VND"
+    });
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    let doc = report.normalized.unwrap();
+    assert_eq!(doc.issue_date.as_deref(), Some("2026-11-26"));
+    assert_eq!(doc.total_amount, Some(1_250_000.0));
+}
+
+#[test]
+fn total_mismatch_sets_needs_review() {
+    let value = serde_json::json!({
+      "document_type":"invoice_vn",
+      "supplier_name":"Công ty ABC",
+      "tax_id":"0123456789",
+      "issue_date":"2026-11-26",
+      "subtotal":1_000_000,
+      "vat_amount":80_000,
+      "total_amount":2_000_000,
+      "currency":"VND"
+    });
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.needs_review);
+    assert!(report.warnings.iter().any(|w| w.contains("total_amount")));
+}
+
+#[test]
+fn normalizes_iso_and_single_digit_dates() {
+    let mut value = valid_invoice();
+    for (raw, expected) in [("2026-01-05", "2026-01-05"), ("5/1/2026", "2026-01-05")] {
+        value["issue_date"] = serde_json::json!(raw);
+        let report = validate_document(&value, "invoice_v1").unwrap();
+        assert!(report.schema_valid);
+        assert_eq!(
+            report.normalized.unwrap().issue_date.as_deref(),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn invalid_date_is_nulled_and_flagged() {
+    let mut value = valid_invoice();
+    value["issue_date"] = serde_json::json!("31/02/2026");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert!(report.needs_review);
+    assert!(report.warnings.iter().any(|w| w.contains("issue_date")));
+    assert_eq!(report.normalized.unwrap().issue_date, None);
+}
+
+#[test]
+fn strips_vnd_currency_marker_and_whitespace() {
+    let mut value = valid_invoice();
+    value["total_amount"] = serde_json::json!("2 500 000 VND");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert_eq!(report.normalized.unwrap().total_amount, Some(2_500_000.0));
+}
+
+#[test]
+fn invalid_tax_id_becomes_null_and_is_flagged() {
+    let mut value = valid_invoice();
+    value["tax_id"] = serde_json::json!("123");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(!report.schema_valid);
+    assert!(report.needs_review);
+    assert!(report.warnings.iter().any(|w| w.contains("tax_id")));
+    assert_eq!(report.normalized.unwrap().tax_id, None);
+}
+
+#[test]
+fn unknown_currency_becomes_null_and_is_flagged() {
+    let mut value = valid_invoice();
+    value["currency"] = serde_json::json!("EUR");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert!(report.needs_review);
+    assert!(report.warnings.iter().any(|w| w.contains("currency")));
+    assert_eq!(report.normalized.unwrap().currency, None);
+}
+
+#[test]
+fn unknown_schema_id_is_an_error() {
+    let error = validate_document(&serde_json::json!({}), "invoice_v2").unwrap_err();
+    assert_eq!(
+        error,
+        ValidationError::UnsupportedSchema("invoice_v2".to_owned())
+    );
+}
+
+#[test]
+fn receipt_schema_accepts_receipt_document_type() {
+    let value = serde_json::json!({
+      "document_type":"receipt_vn",
+      "supplier_name":"Quán ABC",
+      "issue_date":"26/11/2026",
+      "total_amount":"250.000đ",
+      "currency":"VND"
+    });
+    let report = validate_document(&value, "receipt_v1").unwrap();
+    assert!(report.schema_valid);
+    assert!(!report.needs_review);
+    let doc = report.normalized.unwrap();
+    assert_eq!(doc.document_type.as_deref(), Some("receipt_vn"));
+    assert_eq!(doc.total_amount, Some(250_000.0));
+    assert_eq!(doc.tax_id, None);
+}
+
+#[test]
+fn invoice_schema_rejects_receipt_document_type() {
+    let mut value = valid_invoice();
+    value["document_type"] = serde_json::json!("receipt_vn");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(!report.schema_valid);
+    assert!(report.needs_review);
+    assert!(report.warnings.iter().any(|w| w.contains("invoice_v1")));
+}
+
+#[test]
+fn total_tolerance_boundary_is_accepted() {
+    let mut value = valid_invoice();
+    value["total_amount"] = serde_json::json!(1_081_000);
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert!(!report.needs_review);
+    assert!(report.warnings.is_empty());
+}
+
+#[test]
+fn missing_optional_fields_are_null_without_guesses() {
+    let value = serde_json::json!({
+      "document_type":"invoice_vn",
+      "supplier_name":"Công ty ABC",
+      "issue_date":"2026-11-26",
+      "total_amount":500_000,
+      "currency":"USD"
+    });
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert!(!report.needs_review);
+    let doc = report.normalized.unwrap();
+    assert_eq!(doc.tax_id, None);
+    assert_eq!(doc.invoice_no, None);
+    assert_eq!(doc.subtotal, None);
+    assert_eq!(doc.vat_rate, None);
+    assert_eq!(doc.vat_amount, None);
+    assert_eq!(doc.line_items, None);
+    assert_eq!(doc.buyer_name, None);
+}
+
+#[test]
+fn missing_required_field_is_invalid_and_null() {
+    let mut value = valid_invoice();
+    value.as_object_mut().unwrap().remove("supplier_name");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(!report.schema_valid);
+    assert!(report.needs_review);
+    assert_eq!(report.normalized.unwrap().supplier_name, None);
+}
+
+#[test]
+fn decimal_vat_rate_keeps_its_fraction() {
+    let mut value = valid_invoice();
+    value["vat_rate"] = serde_json::json!("8.5");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert_eq!(report.normalized.unwrap().vat_rate, Some(8.5));
+}
+
+#[test]
+fn clean_invoice_has_no_warnings() {
+    let report = validate_document(&valid_invoice(), "invoice_v1").unwrap();
+    assert!(report.schema_valid);
+    assert!(!report.needs_review);
+    assert!(report.warnings.is_empty());
+    let doc = report.normalized.unwrap();
+    assert_eq!(doc.invoice_no.as_deref(), Some("HD-001"));
+    assert_eq!(doc.vat_rate, Some(8.0));
+    assert_eq!(doc.vat_amount, Some(80_000.0));
+    assert_eq!(doc.buyer_name.as_deref(), Some("Người mua"));
+    assert_eq!(doc.line_items.unwrap().len(), 1);
+}
