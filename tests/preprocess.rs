@@ -4,7 +4,7 @@ use std::io::Cursor;
 
 use support::fixtures::valid_png_fixture;
 use vision_assistant::application::pipeline::preprocess::{
-    Limits, PreprocessError, validate_and_decode,
+    Limits, PreprocessError, check_pixel_cap, validate_and_decode,
 };
 
 fn jpeg_with_exif_orientation(orientation: u16) -> Vec<u8> {
@@ -50,6 +50,15 @@ fn rejects_image_over_pixel_cap() {
     let bytes = valid_png_fixture(8000, 8000);
     let result = validate_and_decode(&bytes, "image/png", &Limits::default());
     assert!(matches!(result, Err(PreprocessError::PixelCap)));
+}
+
+#[test]
+fn rejects_decoded_dimensions_over_pixel_cap() {
+    assert!(matches!(
+        check_pixel_cap(9, 2, 16),
+        Err(PreprocessError::PixelCap)
+    ));
+    assert_eq!(check_pixel_cap(8, 2, 16), Ok(()));
 }
 
 #[test]

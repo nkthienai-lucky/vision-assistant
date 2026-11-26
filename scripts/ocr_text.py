@@ -12,7 +12,7 @@ import argparse
 import json
 import sys
 
-MAX_DPI = 150
+MAX_DPI = 250
 
 
 def parse_args() -> argparse.Namespace:

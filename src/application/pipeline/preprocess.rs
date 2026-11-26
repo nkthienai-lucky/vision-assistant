@@ -1,6 +1,8 @@
 use std::io::Cursor;
 
-use image::{ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+use image::{
+    ImageDecoder, ImageFormat, ImageReader, Limits as DecodeLimits, metadata::Orientation,
+};
 
 /// Resource guards applied before any image decoder runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,29 @@ fn sniff_format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
+const DECODE_BUDGET_BYTES_PER_PIXEL: u64 = 64;
+const MAX_DECODE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Guards both decoder-reported and decoded dimensions against the pixel cap.
+pub fn check_pixel_cap(width: u32, height: u32, max_pixels: u64) -> Result<(), PreprocessError> {
+    if u64::from(width).saturating_mul(u64::from(height)) > max_pixels {
+        Err(PreprocessError::PixelCap)
+    } else {
+        Ok(())
+    }
+}
+
+fn decode_limits(limits: &Limits) -> DecodeLimits {
+    let mut decode_limits = DecodeLimits::default();
+    decode_limits.max_alloc = Some(
+        limits
+            .max_pixels
+            .saturating_mul(DECODE_BUDGET_BYTES_PER_PIXEL)
+            .min(MAX_DECODE_BUDGET_BYTES),
+    );
+    decode_limits
+}
+
 fn canonical_mime(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "image/png",
@@ -75,9 +100,11 @@ fn canonical_mime(format: ImageFormat) -> &'static str {
 fn exif_orientation(
     bytes: &[u8],
     format: ImageFormat,
+    limits: &Limits,
 ) -> Result<Option<Orientation>, PreprocessError> {
     let mut reader = ImageReader::new(Cursor::new(bytes));
     reader.set_format(format);
+    reader.limits(decode_limits(limits));
     let mut decoder = reader
         .into_decoder()
         .map_err(|error| PreprocessError::Decode(error.to_string()))?;
@@ -114,17 +141,20 @@ pub fn validate_and_decode(
     let (width, height) = reader
         .into_dimensions()
         .map_err(|error| PreprocessError::Decode(error.to_string()))?;
-    if u64::from(width).saturating_mul(u64::from(height)) > limits.max_pixels {
-        return Err(PreprocessError::PixelCap);
-    }
+    check_pixel_cap(width, height, limits.max_pixels)?;
 
-    let mut decoded = image::load_from_memory_with_format(bytes, format)
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.set_format(format);
+    reader.limits(decode_limits(limits));
+    let mut decoded = reader
+        .decode()
         .map_err(|error| PreprocessError::Decode(error.to_string()))?;
+    check_pixel_cap(decoded.width(), decoded.height(), limits.max_pixels)?;
 
     let mut output_bytes = bytes.to_vec();
     let mut output_mime = expected_mime.to_owned();
     let mut transforms = Vec::new();
-    if let Some(orientation) = exif_orientation(bytes, format)?
+    if let Some(orientation) = exif_orientation(bytes, format, limits)?
         && orientation != Orientation::NoTransforms
     {
         decoded.apply_orientation(orientation);
