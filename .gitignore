@@ -1,0 +1,7 @@
+/target
+.env
+.superpowers/
+node_modules/
+dist/
+eval/results/
+*.log
