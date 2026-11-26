@@ -32,6 +32,12 @@ pub enum ProviderError {
     Unsupported(String),
     #[error("internal provider error: {0}")]
     Internal(String),
+    #[error("provider authentication failed: {0}")]
+    Auth(String),
+    #[error("provider rate limited: {0}")]
+    RateLimited(String),
+    #[error("remote provider error: {0}")]
+    Remote(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

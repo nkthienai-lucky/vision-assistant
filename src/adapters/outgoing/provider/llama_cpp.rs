@@ -206,6 +206,9 @@ fn probe_error(models: ProviderError, props: ProviderError) -> ProviderError {
         ProviderError::InvalidResponse(_) => ProviderError::InvalidResponse(detail),
         ProviderError::Unsupported(_) => ProviderError::Unsupported(detail),
         ProviderError::Internal(_) => ProviderError::Internal(detail),
+        ProviderError::Auth(_) => ProviderError::Auth(detail),
+        ProviderError::RateLimited(_) => ProviderError::RateLimited(detail),
+        ProviderError::Remote(_) => ProviderError::Remote(detail),
     }
 }
 

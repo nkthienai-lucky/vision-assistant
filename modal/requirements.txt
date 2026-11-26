@@ -1,0 +1,6 @@
+fastapi[standard]
+pydantic
+pillow
+transformers
+torch
+accelerate
