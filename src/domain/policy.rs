@@ -197,6 +197,28 @@ pub fn safe_metadata_string(key: &str, text: &str) -> Option<String> {
     safe.then(|| text.to_owned())
 }
 
+/// True only for loopback OCR endpoints. Anything else is treated as remote
+/// content egress, including empty/invalid URLs and unspecified schemes.
+pub fn is_local_endpoint(base_url: &str) -> bool {
+    let trimmed = base_url.trim();
+    let authority = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let host = if let Some(end) = authority.find(']') {
+        authority.get(1..end).unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyGate;
 

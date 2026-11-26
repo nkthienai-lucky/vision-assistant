@@ -7,11 +7,12 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::application::pipeline::ocr::{OcrRecognizer, OcrResult};
 use crate::application::pipeline::preprocess::{Limits, PreprocessError, validate_and_decode};
 use crate::domain::model::{AnalyzeRequest, AnalyzeResponse, ProviderKind};
 use crate::domain::policy::PolicyGate;
-use crate::domain::ports::{ProviderError, ProviderOutput, VisionProvider};
+use crate::domain::ports::{
+    OcrRecognizer, OcrResult, ProviderError, ProviderOutput, VisionProvider,
+};
 use crate::domain::validator::{ValidationError, validate_document};
 
 pub const PIPELINE_VERSION: &str = "v1";
@@ -63,12 +64,19 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
     }
 
     pub async fn run(&self, request: AnalyzeRequest) -> Result<AnalyzeResponse, PipelineError> {
-        if is_remote(&self.provider)
+        let remote_provider = is_remote(&self.provider);
+        let remote_ocr = !self.ocr.endpoint_is_local();
+        if (remote_provider || remote_ocr)
             && !PolicyGate::new().cloud_content_allowed(request.privacy_mode.clone())
         {
+            let reason = if remote_provider {
+                format!("{:?} provider", self.provider)
+            } else {
+                "remote OCR endpoint".to_owned()
+            };
             return Err(PipelineError::Policy(format!(
-                "{:?} cannot receive content in {:?} mode",
-                self.provider, request.privacy_mode
+                "{reason} cannot receive content in {:?} mode",
+                request.privacy_mode
             )));
         }
 
@@ -78,7 +86,7 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
         self.trace.record("ocr");
         let ocr: OcrResult = self
             .ocr
-            .recognize(&image)
+            .recognize(&image.bytes)
             .await
             .map_err(PipelineError::Ocr)?;
 

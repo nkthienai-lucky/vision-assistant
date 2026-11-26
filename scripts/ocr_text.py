@@ -11,8 +11,23 @@ It is a hint about the existing text layer, not OCR recognition confidence.
 import argparse
 import json
 import sys
+from pathlib import Path
 
+MIN_DPI = 200
 MAX_DPI = 250
+
+
+def build_command(path: str, dpi: int) -> list[str]:
+    """Return a wrapper command whose rasterization DPI stays in 200..300."""
+    bounded_dpi = min(max(int(dpi), MIN_DPI), MAX_DPI)
+    return [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "--pdf",
+        path,
+        "--max-dpi",
+        str(bounded_dpi),
+    ]
 
 
 def parse_args() -> argparse.Namespace:

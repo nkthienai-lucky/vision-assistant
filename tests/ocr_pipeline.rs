@@ -1,20 +1,21 @@
 mod support;
 
 use std::future::Future;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use httpmock::prelude::*;
 use serde_json::json;
 use support::fixtures::{document_request, valid_png_fixture};
+use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
 use vision_assistant::application::pipeline::extraction::{
     ExtractionPipeline, PipelineError, TraceSink,
 };
-use vision_assistant::application::pipeline::ocr::{OcrEngine, OcrRecognizer, OcrResult};
-use vision_assistant::application::pipeline::preprocess::{
-    DecodedImage, Limits, validate_and_decode,
-};
+use vision_assistant::application::pipeline::preprocess::{Limits, validate_and_decode};
 use vision_assistant::domain::model::{AnalyzeRequest, PrivacyMode, ProviderKind};
-use vision_assistant::domain::ports::{ProviderError, ProviderOutput, Usage, VisionProvider};
+use vision_assistant::domain::ports::{
+    OcrRecognizer, OcrResult, ProviderError, ProviderOutput, Usage, VisionProvider,
+};
 
 async fn mock_server_with_response(body: &str) -> MockServer {
     let server = MockServer::start_async().await;
@@ -49,22 +50,81 @@ async fn glm_ocr_uses_native_generate_with_16k_context() {
     )
     .expect("fixture must decode");
 
-    let result = engine.recognize(&image).await.expect("OCR must succeed");
+    let result = engine
+        .recognize(&image.bytes)
+        .await
+        .expect("OCR must succeed");
 
     assert!(result.text.contains("1250000"));
     assert!(result.regions.is_empty());
     assert_eq!(result.model_id, "glm-ocr");
 }
 
+#[test]
+fn ocr_engine_distinguishes_local_from_remote_endpoints() {
+    assert!(ocr_engine("http://localhost:11434/".to_owned()).endpoint_is_local());
+    assert!(ocr_engine("http://127.0.0.1:11434".to_owned()).endpoint_is_local());
+    assert!(!ocr_engine("https://ocr.example.com".to_owned()).endpoint_is_local());
+}
+
+#[test]
+fn ocr_text_helper_build_command_is_bounded() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/ocr_text.py");
+    let program = r#"
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("ocr_text", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(json.dumps([
+    module.build_command("/tmp/a.pdf", 42),
+    module.build_command("/tmp/a.pdf", 999),
+]))
+"#;
+
+    let output = Command::new("python3")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg("-c")
+        .arg(program)
+        .arg(script)
+        .output()
+        .expect("python3 must be available");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let values: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("helper must print JSON");
+    let low = values[0].as_array().expect("command must be a list");
+    let high = values[1].as_array().expect("command must be a list");
+
+    assert!(
+        low[0]
+            .as_str()
+            .expect("command program must be a string")
+            .contains("python")
+    );
+    assert_eq!(low[1].as_str().expect("script must be a string"), script);
+    assert_eq!(low[2].as_str().expect("flag must be a string"), "--pdf");
+    assert_eq!(
+        low[3].as_str().expect("path must be a string"),
+        "/tmp/a.pdf"
+    );
+    assert_eq!(low[4].as_str().expect("flag must be a string"), "--max-dpi");
+    assert_eq!(low[5].as_str().expect("dpi must be a string"), "200");
+    assert_eq!(high[5].as_str().expect("dpi must be a string"), "250");
+}
+
 struct RecordingOcr {
     calls: Arc<Mutex<Vec<&'static str>>>,
     text: String,
+    local: bool,
 }
 
 impl OcrRecognizer for RecordingOcr {
     fn recognize(
         &self,
-        _image: &DecodedImage,
+        _image: &[u8],
     ) -> impl Future<Output = Result<OcrResult, ProviderError>> + Send {
         let calls = self.calls.clone();
         let text = self.text.clone();
@@ -80,6 +140,10 @@ impl OcrRecognizer for RecordingOcr {
                 latency_ms: 1,
             })
         }
+    }
+
+    fn endpoint_is_local(&self) -> bool {
+        self.local
     }
 }
 
@@ -147,6 +211,7 @@ async fn extraction_runs_preprocess_ocr_vlm_validate_in_order() {
     let ocr = RecordingOcr {
         calls: calls.clone(),
         text: "Tổng cộng 1250000".to_owned(),
+        local: true,
     };
     let vlm = RecordingVlm {
         calls: calls.clone(),
@@ -179,6 +244,7 @@ async fn extraction_runs_preprocess_ocr_vlm_validate_in_order() {
 
 fn pipeline_with(
     provider: ProviderKind,
+    ocr_local: bool,
     calls: Arc<Mutex<Vec<&'static str>>>,
     prompts: Arc<Mutex<Vec<String>>>,
     events: Arc<Mutex<Vec<&'static str>>>,
@@ -190,6 +256,7 @@ fn pipeline_with(
         RecordingOcr {
             calls: calls.clone(),
             text: ocr_text.to_owned(),
+            local: ocr_local,
         },
         RecordingVlm {
             calls,
@@ -206,6 +273,7 @@ async fn vlm_prompt_includes_ocr_text_without_dropping_user_prompt() {
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let pipeline = pipeline_with(
         ProviderKind::Mock,
+        true,
         Arc::new(Mutex::new(Vec::new())),
         prompts.clone(),
         Arc::new(Mutex::new(Vec::new())),
@@ -235,6 +303,7 @@ async fn invalid_extracted_field_is_flagged_for_review() {
     request.schema_id = Some("invoice_v1".to_owned());
     let pipeline = pipeline_with(
         ProviderKind::Mock,
+        true,
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
@@ -265,6 +334,7 @@ async fn remote_provider_denies_content_without_consent() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let pipeline = pipeline_with(
         ProviderKind::Modal,
+        true,
         calls.clone(),
         Arc::new(Mutex::new(Vec::new())),
         Arc::new(Mutex::new(Vec::new())),
@@ -286,4 +356,35 @@ async fn remote_provider_denies_content_without_consent() {
             .expect("test log must not be poisoned")
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn remote_ocr_endpoint_denies_content_without_consent() {
+    for privacy_mode in [PrivacyMode::LocalStrict, PrivacyMode::MetadataOnlyCloud] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let pipeline = pipeline_with(
+            ProviderKind::Mock,
+            false,
+            calls.clone(),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            "Tổng cộng 1250000",
+            fake_vlm_output(),
+        );
+        let mut request = document_request();
+        request.privacy_mode = privacy_mode.clone();
+
+        let error = pipeline
+            .run(request)
+            .await
+            .expect_err("remote OCR content must be denied");
+
+        assert!(matches!(error, PipelineError::Policy(_)));
+        assert!(
+            calls
+                .lock()
+                .expect("test log must not be poisoned")
+                .is_empty()
+        );
+    }
 }

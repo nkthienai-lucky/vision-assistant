@@ -45,6 +45,33 @@ pub struct ProviderOutput {
     pub latency_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrRegion {
+    pub text: String,
+    pub bbox: [f64; 4],
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OcrResult {
+    pub text: String,
+    /// Reserved for region-level OCR output; always empty in v1.
+    pub regions: Vec<OcrRegion>,
+    pub model_id: String,
+    pub latency_ms: u64,
+}
+
+/// OCR port: the associated adapter owns HTTP transport and image encoding.
+pub trait OcrRecognizer: Send + Sync {
+    fn recognize(
+        &self,
+        image: &[u8],
+    ) -> impl Future<Output = Result<OcrResult, ProviderError>> + Send;
+
+    /// Locality is a policy input: remote endpoints need explicit consent.
+    fn endpoint_is_local(&self) -> bool;
+}
+
 // The future must be Send so callers can spawn provider work in HTTP handlers.
 pub trait VisionProvider: Send + Sync {
     fn analyze(
