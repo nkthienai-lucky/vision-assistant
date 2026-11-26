@@ -2,9 +2,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::domain::model::AnalyzeRequest;
+use crate::domain::policy::safe_metadata_string;
 use crate::domain::ports::ProviderOutput;
-
-const MAX_SAFE_STRING_LEN: usize = 256;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -13,37 +12,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn safe_string(text: &str) -> Option<Value> {
-    if text.len() <= MAX_SAFE_STRING_LEN
-        && !text.chars().any(char::is_control)
-        && !text.contains("://")
-    {
-        Some(Value::String(text.to_owned()))
-    } else {
-        None
-    }
-}
-
-fn safe_mime(text: &str) -> Option<Value> {
-    let mut parts = text.split('/');
-    let valid_part = |part: &str| {
-        !part.is_empty()
-            && part.len() <= 64
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
-    };
-    match (parts.next(), parts.next(), parts.next()) {
-        (Some(top), Some(sub), None) if valid_part(top) && valid_part(sub) => {
-            Some(Value::String(text.to_owned()))
-        }
-        _ => None,
-    }
-}
-
-fn insert_string(metadata: &mut Map<String, Value>, key: &str, text: &str) {
-    if let Some(value) = safe_string(text) {
-        metadata.insert(key.to_owned(), value);
+fn insert_validated(metadata: &mut Map<String, Value>, key: &str, text: &str) {
+    if let Some(value) = safe_metadata_string(key, text) {
+        metadata.insert(key.to_owned(), Value::String(value));
     }
 }
 
@@ -51,14 +22,12 @@ fn insert_string(metadata: &mut Map<String, Value>, key: &str, text: &str) {
 /// The image, prompt and schema id never enter the result.
 pub fn metadata_from_request(request: &AnalyzeRequest) -> Value {
     let mut metadata = Map::new();
-    insert_string(&mut metadata, "request_id", &request.request_id);
+    insert_validated(&mut metadata, "request_id", &request.request_id);
     metadata.insert(
         "byte_size".to_owned(),
         Value::from(request.image.bytes.len() as u64),
     );
-    if let Some(mime) = safe_mime(&request.image.mime) {
-        metadata.insert("mime".to_owned(), mime);
-    }
+    insert_validated(&mut metadata, "mime", &request.image.mime);
     metadata.insert(
         "content_sha256".to_owned(),
         Value::String(sha256_hex(&request.image.bytes)),
@@ -70,7 +39,7 @@ pub fn metadata_from_request(request: &AnalyzeRequest) -> Value {
 /// bbox/crop values are intentionally excluded.
 pub fn metadata_from_output(output: &ProviderOutput) -> Value {
     let mut metadata = Map::new();
-    insert_string(&mut metadata, "model", &output.model_id);
+    insert_validated(&mut metadata, "model", &output.model_id);
     metadata.insert("latency_ms".to_owned(), Value::from(output.latency_ms));
     if let Some(usage) = &output.usage {
         metadata.insert("prompt_tokens".to_owned(), Value::from(usage.prompt_tokens));

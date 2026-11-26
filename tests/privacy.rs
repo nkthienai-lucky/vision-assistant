@@ -31,8 +31,7 @@ const ALLOWED_METADATA_KEYS: &[&str] = &[
     "error_class",
 ];
 
-// Generic container keys are retained only to carry nested allow-listed fields.
-const ALLOWED_EVENT_KEYS: &[&str] = &["event", "wrapper", "items"];
+const ALLOWED_EVENT_KEYS: &[&str] = &["event"];
 
 fn assert_only_allowed_keys(value: &Value, allowed: &[&str]) {
     match value {
@@ -60,6 +59,23 @@ fn request_with_sensitive_content() -> AnalyzeRequest {
     request.prompt = "Hóa đơn ABC — Tổng 1.250.000".to_owned();
     request.image.bytes = b"iVBORw0KGgoAAAANSUhEUg".to_vec();
     request
+}
+
+fn output_with_sensitive_content() -> ProviderOutput {
+    ProviderOutput {
+        text: "Tổng 1.250.000".to_owned(),
+        structured: Some(json!({
+            "supplier_name": "Công ty ABC",
+            "bbox": [1, 2, 3, 4],
+        })),
+        usage: Some(Usage {
+            prompt_tokens: 11,
+            completion_tokens: 7,
+            total_tokens: 18,
+        }),
+        model_id: "mock-v1".to_owned(),
+        latency_ms: 42,
+    }
 }
 
 #[test]
@@ -95,21 +111,7 @@ fn only_consented_modes_allow_remote_content() {
 
 #[test]
 fn provider_output_metadata_has_no_text_or_fields() {
-    let output = ProviderOutput {
-        text: "Tổng 1.250.000".to_owned(),
-        structured: Some(json!({
-            "supplier_name": "Công ty ABC",
-            "bbox": [1, 2, 3, 4],
-        })),
-        usage: Some(Usage {
-            prompt_tokens: 11,
-            completion_tokens: 7,
-            total_tokens: 18,
-        }),
-        model_id: "mock-v1".to_owned(),
-        latency_ms: 42,
-    };
-
+    let output = output_with_sensitive_content();
     let metadata = metadata_from_output(&output);
     let encoded = serde_json::to_string(&metadata).unwrap();
 
@@ -137,19 +139,14 @@ fn log_event_redacts_prompt_and_result() {
 }
 
 #[test]
-fn log_event_redacts_nested_content_but_keeps_metadata() {
+fn log_event_drops_nested_content_and_unknown_keys() {
     let event = event(
         "analyze_done",
         json!({
             "request_id": "req-1",
             "latency_ms": 64,
             "model": "mock-v1",
-            "wrapper": {
-                "prompt": "Hóa đơn ABC",
-                "result": {"text": "Tổng 1.250.000", "bbox": [1, 2]},
-                "content_sha256": "abc123",
-                "items": [{"field_value": "secret"}, {"status": "ok"}],
-            },
+            "result": {"text": "Tổng 1.250.000", "bbox": [1, 2]},
             "bytes": [1, 2, 3],
             "filename": "hoa-don.pdf",
             "signed_url": "https://example.com/signed?token=abc",
@@ -161,14 +158,97 @@ fn log_event_redacts_nested_content_but_keeps_metadata() {
     assert!(!encoded.contains("1.250.000"));
     assert!(!encoded.contains("hoa-don.pdf"));
     assert!(!encoded.contains("example.com"));
-    assert!(!encoded.contains("field_value"));
+    assert!(event.get("result").is_none());
     assert_eq!(event["event"], json!("analyze_done"));
     assert_eq!(event["request_id"], json!("req-1"));
     assert_eq!(event["latency_ms"], json!(64));
-    assert_eq!(event["wrapper"]["content_sha256"], json!("abc123"));
-    assert_eq!(event["wrapper"]["items"][1]["status"], json!("ok"));
+    assert_eq!(event["model"], json!("mock-v1"));
     assert_only_allowed_keys(
         &event,
         &[ALLOWED_METADATA_KEYS, ALLOWED_EVENT_KEYS].concat(),
     );
+}
+
+#[test]
+fn log_event_drops_unknown_containers() {
+    let event = event(
+        "analyze_done",
+        json!({
+            "wrapper": {"status": "ok", "request_id": "req-1"},
+            "context": [{"status": "ok"}],
+            "status": "ok",
+            "request_id": "req-1",
+        }),
+    );
+
+    assert!(event.get("wrapper").is_none());
+    assert!(event.get("context").is_none());
+    assert_eq!(event["event"], json!("analyze_done"));
+    assert_eq!(event["status"], json!("ok"));
+    assert_eq!(event["request_id"], json!("req-1"));
+    assert_only_allowed_keys(
+        &event,
+        &[ALLOWED_METADATA_KEYS, ALLOWED_EVENT_KEYS].concat(),
+    );
+}
+
+#[test]
+fn log_event_rejects_content_under_allowed_keys() {
+    let event = event(
+        "analyze_done",
+        json!({
+            "request_id": "Hóa đơn ABC",
+            "status": "Tổng 1.250.000",
+            "error_class": "hoa-don.pdf",
+            "model": "/cache/models/hoa-don.png",
+            "content_sha256": "Hóa đơn ABC",
+            "trace_id": "https://example.com/signed?token=abc",
+            "provider": "mock",
+            "latency_ms": 12,
+        }),
+    );
+    let encoded = serde_json::to_string(&event).unwrap();
+
+    assert!(!encoded.contains("Hóa đơn"));
+    assert!(!encoded.contains("1.250.000"));
+    assert!(!encoded.contains("hoa-don"));
+    assert!(!encoded.contains("cache"));
+    assert!(!encoded.contains("example.com"));
+    assert_eq!(event["event"], json!("analyze_done"));
+    assert_eq!(event["provider"], json!("mock"));
+    assert_eq!(event["latency_ms"], json!(12));
+    assert_only_allowed_keys(
+        &event,
+        &[ALLOWED_METADATA_KEYS, ALLOWED_EVENT_KEYS].concat(),
+    );
+}
+
+#[test]
+fn metadata_from_request_rejects_content_request_id() {
+    let mut request = request_with_sensitive_content();
+    request.request_id = "Hóa đơn ABC.pdf".to_owned();
+    let metadata = metadata_from_request(&request);
+    let encoded = serde_json::to_string(&metadata).unwrap();
+
+    assert!(!encoded.contains("Hóa đơn"));
+    assert!(!encoded.contains(".pdf"));
+    assert!(metadata.get("request_id").is_none());
+    assert!(metadata.get("content_sha256").is_some());
+    assert!(metadata.get("byte_size").is_some());
+    assert_only_allowed_keys(&metadata, ALLOWED_METADATA_KEYS);
+}
+
+#[test]
+fn provider_output_metadata_rejects_path_like_model_id() {
+    let mut output = output_with_sensitive_content();
+    output.model_id = "/cache/models/hoa-don.png".to_owned();
+    let metadata = metadata_from_output(&output);
+    let encoded = serde_json::to_string(&metadata).unwrap();
+
+    assert!(!encoded.contains("hoa-don"));
+    assert!(!encoded.contains("/cache"));
+    assert!(!encoded.contains("models/"));
+    assert!(metadata.get("model").is_none());
+    assert_eq!(metadata["latency_ms"], json!(42));
+    assert_only_allowed_keys(&metadata, ALLOWED_METADATA_KEYS);
 }
