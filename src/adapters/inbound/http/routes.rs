@@ -111,6 +111,10 @@ impl IntoResponse for ApiError {
     }
 }
 
+/// Stable client contract for GPU admission failures on `POST /v1/analyze`:
+/// saturation is `503 {"error":"gpu_saturated","retry_after":5}`; preflight
+/// is `503 {"error":"gpu_preflight","retry_after":5,"free_vram_mib":<u64>,"required_vram_mib":<u64>}`.
+/// Field names and MiB units are client-visible; `tests/local_e2e.rs` pins them.
 impl From<SchedulerError> for ApiError {
     fn from(error: SchedulerError) -> Self {
         match error {

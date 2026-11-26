@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use tracing::Level;
 use vision_assistant::adapters::inbound::http::routes::{AppState, router_with_state};
+use vision_assistant::adapters::outgoing::gpu::NvidiaSmiProbe;
 use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
 use vision_assistant::adapters::outgoing::provider::ollama::OllamaProvider;
-use vision_assistant::application::gpu_scheduler::GpuScheduler;
+use vision_assistant::application::gpu_scheduler::{GpuProbe, GpuScheduler, StaticProbe};
 use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
 use vision_assistant::application::pipeline::preprocess::Limits;
 use vision_assistant::domain::model::ProviderKind;
@@ -39,7 +40,14 @@ async fn main() {
         Limits::default(),
         Arc::new(TracingSink),
     );
-    let app = router_with_state(AppState::new(pipeline, GpuScheduler::default()));
+    let probe: Arc<dyn GpuProbe> = if config.dev_gpu_preflight_fail_open {
+        tracing::warn!("DEV_GPU_PREFLIGHT_FAIL_OPEN is set; VRAM preflight is disabled");
+        Arc::new(StaticProbe::new(u64::MAX))
+    } else {
+        Arc::new(NvidiaSmiProbe::new())
+    };
+    let scheduler = GpuScheduler::with_probe(1, probe);
+    let app = router_with_state(AppState::new(pipeline, scheduler));
 
     let address = format!("0.0.0.0:{}", config.port);
     let listener = tokio::net::TcpListener::bind(&address)

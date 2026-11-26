@@ -9,6 +9,8 @@ pub struct Config {
     pub ollama_base_url: String,
     pub modal_base_url: String,
     pub log_level: String,
+    /// Dev-only bypass of GPU VRAM preflight. Never enable in production.
+    pub dev_gpu_preflight_fail_open: bool,
 }
 
 impl Default for Config {
@@ -18,6 +20,7 @@ impl Default for Config {
             ollama_base_url: DEFAULT_OLLAMA_BASE_URL.to_owned(),
             modal_base_url: DEFAULT_MODAL_BASE_URL.to_owned(),
             log_level: DEFAULT_LOG_LEVEL.to_owned(),
+            dev_gpu_preflight_fail_open: false,
         }
     }
 }
@@ -39,6 +42,14 @@ impl Config {
             log_level: std::env::var("LOG_LEVEL")
                 .ok()
                 .unwrap_or(defaults.log_level),
+            dev_gpu_preflight_fail_open: std::env::var("DEV_GPU_PREFLIGHT_FAIL_OPEN")
+                .ok()
+                .is_some_and(|value| {
+                    matches!(
+                        value.trim().to_ascii_lowercase().as_str(),
+                        "1" | "true" | "yes"
+                    )
+                }),
         }
     }
 }

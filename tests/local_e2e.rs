@@ -183,3 +183,27 @@ async fn analyze_returns_structured_503_when_vram_is_low() {
         })
     );
 }
+
+#[tokio::test]
+async fn preflight_503_payload_is_a_stable_client_contract() {
+    // Field names are documented on ApiError in routes.rs; clients may depend on them.
+    let scheduler = GpuScheduler::with_probe(1, Arc::new(LowVramProbe));
+    let response = post_json(app_with(scheduler), "/v1/analyze", valid_request()).await;
+
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = json_body(response).await;
+    assert_eq!(
+        body,
+        json!({
+            "error": "gpu_preflight",
+            "retry_after": 5,
+            "free_vram_mib": 2047,
+            "required_vram_mib": 2048,
+        })
+    );
+    let fields = body.as_object().expect("preflight body must be an object");
+    assert_eq!(fields.len(), 4);
+    assert!(body["retry_after"].is_u64());
+    assert!(body["free_vram_mib"].is_u64());
+    assert!(body["required_vram_mib"].is_u64());
+}
