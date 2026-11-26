@@ -1,4 +1,6 @@
-use vision_assistant::domain::validator::{ValidationError, validate_document};
+use vision_assistant::domain::validator::{
+    INVOICE_SCHEMA_ID, RECEIPT_SCHEMA_ID, ValidationError, schema_json, validate_document,
+};
 
 fn valid_invoice() -> serde_json::Value {
     serde_json::json!({
@@ -15,6 +17,17 @@ fn valid_invoice() -> serde_json::Value {
       "total_amount":1_080_000,
       "currency":"VND"
     })
+}
+
+#[test]
+fn schema_json_exposes_the_same_resources_validation_uses() {
+    for schema_id in [INVOICE_SCHEMA_ID, RECEIPT_SCHEMA_ID] {
+        let source = schema_json(schema_id).expect("known schema id must have a source");
+        let value: serde_json::Value = serde_json::from_str(source).unwrap();
+        assert_eq!(value["title"], schema_id);
+        assert!(validate_document(&value, schema_id).is_ok());
+    }
+    assert!(schema_json("invoice_v2").is_none());
 }
 
 #[test]

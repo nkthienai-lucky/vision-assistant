@@ -1,10 +1,16 @@
 use httpmock::When;
 use httpmock::prelude::*;
 use vision_assistant::adapters::outgoing::provider::ollama::{OllamaConfig, OllamaProvider};
-use vision_assistant::domain::model::{AnalyzeRequest, ImageInput, PrivacyMode, VisionTask};
+use vision_assistant::domain::model::{
+    AnalyzeRequest, GenerationOptions, ImageInput, PrivacyMode, VisionTask,
+};
 use vision_assistant::domain::ports::{ProviderError, VisionProvider};
+use vision_assistant::domain::validator::{RECEIPT_SCHEMA_ID, schema_json};
 
-async fn mock_server_with_response(body: &str, matcher: fn(When) -> When) -> MockServer {
+async fn mock_server_with_response<F>(body: &str, matcher: F) -> MockServer
+where
+    F: Fn(When) -> When,
+{
     let server = MockServer::start_async().await;
     server.mock(|when, then| {
         matcher(when).method(POST).path("/api/chat");
@@ -105,6 +111,25 @@ async fn ollama_extract_request_includes_format_schema() {
 }
 
 #[tokio::test]
+async fn ollama_format_uses_shared_schema_source() {
+    let schema = schema_json(RECEIPT_SCHEMA_ID).expect("receipt schema must be shared");
+    let schema_value: serde_json::Value = serde_json::from_str(schema).unwrap();
+    let expected_format = format!(
+        r#""format":{}"#,
+        serde_json::to_string(&schema_value).unwrap()
+    );
+    let server =
+        mock_server_with_response(r#"{"message":{"content":"{}"},"done":true}"#, move |when| {
+            when.body_includes(&expected_format)
+        })
+        .await;
+    let provider = ollama_provider(server.base_url());
+    let mut request = document_extraction_request_with_schema();
+    request.schema_id = Some(RECEIPT_SCHEMA_ID.to_owned());
+    provider.analyze(request).await.unwrap();
+}
+
+#[tokio::test]
 async fn ollama_parses_usage_and_latency() {
     let server = mock_server_with_response(
         r#"{"message":{"content":"answer"},"done":true,"prompt_eval_count":10,"eval_count":5,"total_duration":1000000}"#,
@@ -145,6 +170,37 @@ async fn ollama_request_uses_configured_generation_options() {
         config,
     );
     provider.analyze(image_question_request()).await.unwrap();
+}
+
+#[tokio::test]
+async fn ollama_request_options_override_config_and_keep_unset_defaults() {
+    let server =
+        mock_server_with_response(r#"{"message":{"content":"answer"},"done":true}"#, |when| {
+            when.body_includes(r#""num_ctx":2048"#)
+                .body_includes(r#""temperature":0.9"#)
+                .body_includes(r#""num_predict":16"#)
+                .body_includes(r#""keep_alive":"5m""#)
+        })
+        .await;
+    let config = OllamaConfig {
+        num_ctx: 4096,
+        max_tokens: 16,
+        temperature: 0.3,
+        keep_alive: "5m".to_owned(),
+    };
+    let provider = OllamaProvider::with_config(
+        server.base_url(),
+        "gemma4:e4b".to_owned(),
+        reqwest::Client::new(),
+        config,
+    );
+    let mut request = image_question_request();
+    request.options = GenerationOptions {
+        num_ctx: 2048,
+        temperature: 0.9,
+        ..Default::default()
+    };
+    provider.analyze(request).await.unwrap();
 }
 
 #[tokio::test]

@@ -12,9 +12,9 @@ use reqwest::Client;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::domain::model::{AnalyzeRequest, VisionTask};
+use crate::domain::model::{AnalyzeRequest, GenerationOptions, VisionTask};
 use crate::domain::ports::{Capabilities, ProviderError, ProviderOutput, Usage, VisionProvider};
-use crate::domain::validator::{INVOICE_SCHEMA_ID, RECEIPT_SCHEMA_ID};
+use crate::domain::validator::schema_json;
 
 const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
@@ -22,9 +22,6 @@ const DEFAULT_NUM_CTX: u32 = 8192;
 const DEFAULT_MAX_TOKENS: u32 = 256;
 const DEFAULT_TEMPERATURE: f32 = 0.0;
 const DEFAULT_KEEP_ALIVE: &str = "10m";
-
-const INVOICE_SCHEMA: &str = include_str!("../../../../schemas/invoice_v1.json");
-const RECEIPT_SCHEMA: &str = include_str!("../../../../schemas/receipt_v1.json");
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OllamaConfig {
@@ -79,16 +76,6 @@ impl OllamaProvider {
         }
         Ok(format!("{base}/api/chat"))
     }
-
-    fn schema_for(schema_id: &str) -> Result<&'static str, ProviderError> {
-        match schema_id {
-            INVOICE_SCHEMA_ID => Ok(INVOICE_SCHEMA),
-            RECEIPT_SCHEMA_ID => Ok(RECEIPT_SCHEMA),
-            _ => Err(ProviderError::Unsupported(format!(
-                "unknown schema id: {schema_id}"
-            ))),
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -133,6 +120,30 @@ struct ChatResponse {
     total_duration: u64,
 }
 
+fn merged_options(config: &OllamaConfig, request: &GenerationOptions) -> ChatOptions {
+    // Provider config is the baseline. A request field differing from the domain
+    // default is an explicit override; a field left at the domain default inherits
+    // the provider config.
+    let defaults = GenerationOptions::default();
+    ChatOptions {
+        num_ctx: if request.num_ctx != defaults.num_ctx {
+            request.num_ctx
+        } else {
+            config.num_ctx
+        },
+        temperature: if request.temperature != defaults.temperature {
+            request.temperature
+        } else {
+            config.temperature
+        },
+        num_predict: if request.max_tokens != defaults.max_tokens {
+            request.max_tokens
+        } else {
+            config.max_tokens
+        },
+    }
+}
+
 fn status_error(status: reqwest::StatusCode, detail: &str) -> ProviderError {
     match status.as_u16() {
         401 | 403 => ProviderError::Config(format!("ollama auth failure HTTP {status}: {detail}")),
@@ -159,9 +170,11 @@ fn build_request<'a>(
     let structured = request.task == VisionTask::DocumentExtraction && request.schema_id.is_some();
     let (content, format) = match request.schema_id.as_deref() {
         Some(schema_id) if structured => {
-            let schema = OllamaProvider::schema_for(schema_id)?;
+            let schema = schema_json(schema_id).ok_or_else(|| {
+                ProviderError::Unsupported(format!("unknown schema id: {schema_id}"))
+            })?;
             let schema_value: Value = serde_json::from_str(schema).map_err(|error| {
-                ProviderError::Internal(format!("invalid embedded schema: {error}"))
+                ProviderError::Internal(format!("invalid shared schema: {error}"))
             })?;
             let prompt = format!(
                 "{}\nReturn a single JSON object matching this schema:\n{schema}",
@@ -181,11 +194,7 @@ fn build_request<'a>(
         }],
         stream: false,
         keep_alive: &config.keep_alive,
-        options: ChatOptions {
-            num_ctx: config.num_ctx,
-            temperature: config.temperature,
-            num_predict: config.max_tokens,
-        },
+        options: merged_options(config, &request.options),
         format,
     })
 }

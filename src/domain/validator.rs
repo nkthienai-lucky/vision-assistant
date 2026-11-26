@@ -17,6 +17,15 @@ pub const SCHEMA_VERSION: &str = "v1";
 const INVOICE_SCHEMA: &str = include_str!("../../schemas/invoice_v1.json");
 const RECEIPT_SCHEMA: &str = include_str!("../../schemas/receipt_v1.json");
 
+/// JSON schema source for `schema_id`, shared by validation and providers.
+pub fn schema_json(schema_id: &str) -> Option<&'static str> {
+    match schema_id {
+        INVOICE_SCHEMA_ID => Some(INVOICE_SCHEMA),
+        RECEIPT_SCHEMA_ID => Some(RECEIPT_SCHEMA),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum ValidationError {
     #[error("unsupported schema id: {0}")]
@@ -85,13 +94,11 @@ fn compile_schema(schema_id: &str, source: &str) -> CompiledSchema {
 fn compiled_schema(schema_id: &str) -> &'static CompiledSchema {
     static INVOICE: OnceLock<CompiledSchema> = OnceLock::new();
     static RECEIPT: OnceLock<CompiledSchema> = OnceLock::new();
+    let source =
+        schema_json(schema_id).expect("unknown schema ids are rejected before compilation");
     match schema_id {
-        INVOICE_SCHEMA_ID => {
-            INVOICE.get_or_init(|| compile_schema(INVOICE_SCHEMA_ID, INVOICE_SCHEMA))
-        }
-        RECEIPT_SCHEMA_ID => {
-            RECEIPT.get_or_init(|| compile_schema(RECEIPT_SCHEMA_ID, RECEIPT_SCHEMA))
-        }
+        INVOICE_SCHEMA_ID => INVOICE.get_or_init(|| compile_schema(INVOICE_SCHEMA_ID, source)),
+        RECEIPT_SCHEMA_ID => RECEIPT.get_or_init(|| compile_schema(RECEIPT_SCHEMA_ID, source)),
         _ => unreachable!("unknown schema ids are rejected before compilation"),
     }
 }
