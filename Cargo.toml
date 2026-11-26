@@ -1,0 +1,28 @@
+[package]
+name = "vision-assistant"
+version = "0.1.0"
+edition = "2024"
+
+# Dependencies below are staged by the task brief for later stages.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.23.1"
+image = "0.25.10"
+jsonschema = { version = "0.63.1", features = ["resolve-file"] }
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.2"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tower-http = { version = "0.7.1", features = ["trace", "timeout", "cors"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+httpmock = "0.9.0"
+tower = "0.5.3"
