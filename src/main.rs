@@ -1,6 +1,25 @@
+use std::sync::Arc;
+
 use tracing::Level;
-use vision_assistant::adapters::inbound::http::routes::router;
+use vision_assistant::adapters::inbound::http::routes::{AppState, router_with_state};
+use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
+use vision_assistant::adapters::outgoing::provider::ollama::OllamaProvider;
+use vision_assistant::application::gpu_scheduler::GpuScheduler;
+use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
+use vision_assistant::application::pipeline::preprocess::Limits;
+use vision_assistant::domain::model::ProviderKind;
 use vision_assistant::infrastructure::config::Config;
+
+const DEFAULT_OCR_MODEL: &str = "glm-ocr";
+const DEFAULT_VLM_MODEL: &str = "qwen2.5vl:7b";
+
+struct TracingSink;
+
+impl TraceSink for TracingSink {
+    fn record(&self, event: &'static str) {
+        tracing::debug!(event = event, "pipeline stage");
+    }
+}
 
 #[tokio::main]
 async fn main() {
@@ -8,13 +27,27 @@ async fn main() {
     let log_level = config.log_level.parse::<Level>().unwrap_or(Level::INFO);
     tracing_subscriber::fmt().with_max_level(log_level).init();
 
+    let ocr_model = std::env::var("OCR_MODEL").unwrap_or_else(|_| DEFAULT_OCR_MODEL.to_owned());
+    let vlm_model = std::env::var("VLM_MODEL").unwrap_or_else(|_| DEFAULT_VLM_MODEL.to_owned());
+    let client = reqwest::Client::new();
+    let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, client.clone());
+    let vlm = OllamaProvider::new(config.ollama_base_url, vlm_model, client);
+    let pipeline = ExtractionPipeline::new(
+        ProviderKind::Ollama,
+        ocr,
+        vlm,
+        Limits::default(),
+        Arc::new(TracingSink),
+    );
+    let app = router_with_state(AppState::new(pipeline, GpuScheduler::default()));
+
     let address = format!("0.0.0.0:{}", config.port);
     let listener = tokio::net::TcpListener::bind(&address)
         .await
         .expect("failed to bind HTTP listener");
     tracing::info!("listening on {}", address);
 
-    axum::serve(listener, router())
+    axum::serve(listener, app)
         .await
         .expect("HTTP server failed");
 }
