@@ -98,13 +98,16 @@ fn invalid_tax_id_becomes_null_and_is_flagged() {
 
 #[test]
 fn unknown_currency_becomes_null_and_is_flagged() {
-    let mut value = valid_invoice();
-    value["currency"] = serde_json::json!("EUR");
-    let report = validate_document(&value, "invoice_v1").unwrap();
-    assert!(report.schema_valid);
-    assert!(report.needs_review);
-    assert!(report.warnings.iter().any(|w| w.contains("currency")));
-    assert_eq!(report.normalized.unwrap().currency, None);
+    for (schema_id, document_type) in [("invoice_v1", "invoice_vn"), ("receipt_v1", "receipt_vn")] {
+        let mut value = valid_invoice();
+        value["document_type"] = serde_json::json!(document_type);
+        value["currency"] = serde_json::json!("EUR");
+        let report = validate_document(&value, schema_id).unwrap();
+        assert!(!report.schema_valid, "{schema_id} must reject EUR");
+        assert!(report.needs_review);
+        assert!(report.warnings.iter().any(|w| w.contains("currency")));
+        assert_eq!(report.normalized.unwrap().currency, None);
+    }
 }
 
 #[test]

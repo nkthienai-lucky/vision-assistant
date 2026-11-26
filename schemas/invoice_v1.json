@@ -10,7 +10,7 @@
     "supplier_name": { "type": "string" },
     "issue_date": { "type": "string" },
     "total_amount": { "type": ["string", "number"] },
-    "currency": { "type": "string" },
+    "currency": { "type": "string", "enum": ["VND", "USD"] },
     "tax_id": { "type": ["string", "null"], "pattern": "^([0-9]{10}|[0-9]{13})$" },
     "invoice_no": { "type": ["string", "null"] },
     "subtotal": { "type": ["string", "number", "null"] },
