@@ -125,6 +125,9 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
         return {
             "provider": "ollama",
             "model": "gateway-model:7b",
+            "schema_version": "invoice_v1",
+            "prompt_version": "extract-v1",
+            "pipeline_version": "v1",
             "structured": {"supplier_name": "ABC"},
             "latency_ms": 17,
         }
@@ -137,7 +140,7 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert report["requested_provider"] == "ollama"
     assert report["provenance"]["actual_provider"] == "ollama"
     assert report["provenance"]["actual_model"] == "gateway-model:7b"
-    assert report["provenance"]["pipeline_version"] == "v1"
+    assert report["provenance"]["gateway_versions"]["pipeline_version"] == "v1"
     assert report["provenance"]["runtime"]["python"]
     assert report["provenance"]["generation_config"] == {
         "temperature": 0.0,
@@ -147,8 +150,14 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert sent_payloads[0]["options"] == report["provenance"]["generation_config"]
     assert sent_payloads[0]["options"]["max_tokens"] != 512
     assert len(report["provenance"]["manifest_sha256"]) == 64
+    assert report["provenance"]["gateway_versions"] == {
+        "schema_version": "invoice_v1",
+        "prompt_version": "extract-v1",
+        "pipeline_version": "v1",
+    }
     assert report["results"][0]["provider"] == "ollama"
     assert report["results"][0]["model"] == "gateway-model:7b"
+    assert report["results"][0]["schema_version"] == "invoice_v1"
     assert "bytes" not in json.dumps(report)
 
 
@@ -188,6 +197,130 @@ def test_runner_rejects_gateway_provider_or_model_mismatch(tmp_path, monkeypatch
     assert report["results"][0]["status"] == "failed"
     assert report["results"][0]["error_class"] == "provider_identity_mismatch"
     assert "model" not in report["results"][0]
+
+
+def test_runner_reports_gateway_provenance_version_mismatches(tmp_path, monkeypatch):
+    import run_eval
+
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC"},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+
+    for field, wrong_value in (
+        ("schema_version", "invoice_v2"),
+        ("prompt_version", "extract-v2"),
+        ("pipeline_version", "v2"),
+    ):
+        response = {
+            "provider": "ollama",
+            "model": "gateway-model:7b",
+            "schema_version": "invoice_v1",
+            "prompt_version": "extract-v1",
+            "pipeline_version": "v1",
+            "structured": {"supplier_name": "ABC"},
+            "latency_ms": 17,
+        }
+        response[field] = wrong_value
+        monkeypatch.setattr(run_eval, "_post_json", lambda *_args, r=response: r)
+
+        assert run_eval.evaluate("ollama", manifest_path, output) == 0
+        report = json.loads(output.read_text(encoding="utf-8"))
+        assert report["quality_baseline"] is True
+        assert report["results"][0][field] == wrong_value
+        assert report["provenance"]["gateway_versions"][field] == wrong_value
+
+
+def test_runner_does_not_score_gateway_response_without_latency(tmp_path, monkeypatch):
+    import run_eval
+
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC"},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(
+        run_eval,
+        "_post_json",
+        lambda *_args: {
+            "provider": "ollama",
+            "model": "gateway-model:7b",
+            "schema_version": "invoice_v1",
+            "prompt_version": "extract-v1",
+            "pipeline_version": "v1",
+            "structured": {"supplier_name": "ABC"},
+        },
+    )
+
+    assert run_eval.evaluate("ollama", manifest_path, output) == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["quality_baseline"] is False
+    assert report["results"][0]["error_class"] == "invalid_gateway_response"
+
+
+def test_runner_does_not_score_gateway_response_with_null_latency(tmp_path, monkeypatch):
+    import run_eval
+
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC"},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(
+        run_eval,
+        "_post_json",
+        lambda *_args: {
+            "provider": "ollama",
+            "model": "gateway-model:7b",
+            "schema_version": "invoice_v1",
+            "prompt_version": "extract-v1",
+            "pipeline_version": "v1",
+            "structured": {"supplier_name": "ABC"},
+            "latency_ms": None,
+        },
+    )
+
+    assert run_eval.evaluate("ollama", manifest_path, output) == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["quality_baseline"] is False
+    assert report["results"][0]["error_class"] == "invalid_gateway_response"
 
 
 def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):

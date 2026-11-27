@@ -29,6 +29,8 @@ from typing import Any
 from metrics import score_extraction
 
 SCHEMA_IDS = {"invoice_vn": "invoice_v1", "receipt_vn": "receipt_v1"}
+EXPECTED_PROMPT_VERSION = "extract-v1"
+EXPECTED_PIPELINE_VERSION = "v1"
 PROVIDER_PRIVACY = {
     "mock": "local_strict",
     "ollama": "local_strict",
@@ -36,8 +38,6 @@ PROVIDER_PRIVACY = {
     "modal": "explicit_consent",
 }
 PROMPT = "Extract the invoice or receipt fields as JSON."
-PROMPT_VERSION = "extract-v1"
-PIPELINE_VERSION = "v1"
 RUNTIME_VERSION = "stage-a-eval-v1"
 GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 1024, "num_ctx": 8192}
 GATEWAY_PROVIDERS = {"ollama"}
@@ -62,7 +62,15 @@ def _post_json(url: str, payload: dict[str, Any], token: str | None) -> dict[str
 
 
 def run_mock(_path: Path, entry: dict[str, Any]) -> dict[str, Any]:
-    return {"structured": {}, "model": "mock-v1", "latency_ms": 0}
+    return {
+        "provider": "mock",
+        "structured": {},
+        "model": "mock-v1",
+        "latency_ms": 0,
+        "schema_version": None,
+        "prompt_version": None,
+        "pipeline_version": None,
+    }
 
 
 def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, Any]:
@@ -87,11 +95,20 @@ def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, A
     actual_model = response.get("model")
     if actual_provider != provider or not isinstance(actual_model, str) or not actual_model:
         raise ProviderFailure("provider_identity_mismatch")
+    latency_ms = response.get("latency_ms")
+    if not isinstance(latency_ms, int) or isinstance(latency_ms, bool) or latency_ms < 0:
+        raise ProviderFailure("invalid_gateway_response")
+    for field in ("schema_version", "prompt_version", "pipeline_version"):
+        if not isinstance(response.get(field), str) or not response[field]:
+            raise ProviderFailure("invalid_gateway_response")
     return {
         "provider": actual_provider,
         "structured": response.get("structured") or {},
         "model": actual_model,
-        "latency_ms": response.get("latency_ms"),
+        "latency_ms": latency_ms,
+        "schema_version": response.get("schema_version"),
+        "prompt_version": response.get("prompt_version"),
+        "pipeline_version": response.get("pipeline_version"),
     }
 
 
@@ -197,6 +214,9 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
                 "provider": output.get("provider", "mock"),
                 "model": output.get("model"),
                 "latency_ms": output.get("latency_ms"),
+                "schema_version": output.get("schema_version"),
+                "prompt_version": output.get("prompt_version"),
+                "pipeline_version": output.get("pipeline_version"),
                 **score,
             }
         )
@@ -204,12 +224,24 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
     scored = [result for result in results if result["status"] == "completed"]
     actual_providers = sorted({result["provider"] for result in scored})
     actual_models = sorted({result["model"] for result in scored if result.get("model")})
+    actual_schema_versions = sorted(
+        {result["schema_version"] for result in scored if result.get("schema_version")}
+    )
+    actual_prompt_versions = sorted(
+        {result["prompt_version"] for result in scored if result.get("prompt_version")}
+    )
+    actual_pipeline_versions = sorted(
+        {result["pipeline_version"] for result in scored if result.get("pipeline_version")}
+    )
     actual_provider: str | list[str] | None = (
         actual_providers[0] if len(actual_providers) == 1 else actual_providers or None
     )
     actual_model: str | list[str] | None = (
         actual_models[0] if len(actual_models) == 1 else actual_models or None
     )
+
+    def observed_identity(values: list[str]) -> str | list[str] | None:
+        return values[0] if len(values) == 1 else values or None
     report = {
         "schema_version": 1,
         "provider": provider,
@@ -218,14 +250,16 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
         "provenance": {
             "actual_provider": actual_provider,
             "actual_model": actual_model,
+            "gateway_versions": {
+                "schema_version": observed_identity(actual_schema_versions) or "unavailable",
+                "prompt_version": observed_identity(actual_prompt_versions) or "unavailable",
+                "pipeline_version": observed_identity(actual_pipeline_versions) or "unavailable",
+            },
             "runtime": {
-                "version": RUNTIME_VERSION,
+                "evaluator_version": RUNTIME_VERSION,
                 "python": platform.python_version(),
             },
             "generation_config": GENERATION_CONFIG,
-            "pipeline_version": PIPELINE_VERSION,
-            "schema_ids": sorted(set(SCHEMA_IDS.values())),
-            "prompt_version": PROMPT_VERSION,
             "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
         },
         "totals": {

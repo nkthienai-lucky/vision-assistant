@@ -94,8 +94,12 @@ curl --no-buffer --request POST http://localhost:8080/v1/analyze/stream \
 Smoke local (cần Ollama đang chạy và 3 ảnh eval):
 
 ```bash
-bash scripts/smoke_local.sh
+bash scripts/smoke_local.sh  # requires VLM_MODEL from the gateway configuration above
 ```
+
+`VLM_MODEL` is required so the smoke check can verify the response model
+identity against the model configured for the gateway; an empty or missing
+value fails before the inference requests are sent.
 
 Script chỉ in metadata (provider, model, latency, needs_review, số warning,
 trạng thái schema (lấy từ cảnh báo validation của gateway) và peak VRAM đo được

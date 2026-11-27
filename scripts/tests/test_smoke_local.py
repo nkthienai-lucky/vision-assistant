@@ -18,6 +18,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     status = 200
     response_body = b""
     post_delay = 0
+    post_count = 0
 
     def do_GET(self):
         self.send_response(200)
@@ -25,6 +26,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'{"models":[]}')
 
     def do_POST(self):
+        type(self).post_count += 1
         if self.post_delay:
             import time
             time.sleep(self.post_delay)
@@ -52,6 +54,7 @@ class SmokeLocalContractTests(unittest.TestCase):
             }
         FakeHandler.status = status
         FakeHandler.post_delay = post_delay
+        FakeHandler.post_count = 0
         FakeHandler.response_body = body if isinstance(body, bytes) else json.dumps(body).encode()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -183,6 +186,51 @@ exec /bin/sleep "$@"
         })
         self.assertNotEqual(result.returncode, 0)
         self.assert_no_sensitive_output(result)
+
+    def test_missing_expected_model_fails_before_gateway_or_inference(self):
+        FakeHandler.status = 200
+        FakeHandler.post_count = 0
+        FakeHandler.response_body = json.dumps({
+            "request_id": "smoke-local-0",
+            "provider": "ollama",
+            "model": "smoke-test-model",
+            "text": "ok",
+            "structured": {},
+            "warnings": [],
+            "latency_ms": 17,
+            "needs_review": False,
+        }).encode()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                scripts = root / "scripts"
+                scripts.mkdir()
+                shutil.copy2(SOURCE_SCRIPT, scripts / "smoke_local.sh")
+                fixtures = root / "eval" / "fixtures"
+                fixtures.mkdir(parents=True)
+                for name in ("invoice-01.png", "invoice-09.jpg", "receipt-01.png"):
+                    (fixtures / name).write_bytes(b"not-a-real-image")
+                base = f"http://127.0.0.1:{server.server_port}"
+                result = subprocess.run(
+                    ["bash", str(scripts / "smoke_local.sh")],
+                    cwd=root,
+                    env=dict(os.environ, GATEWAY_URL=base, OLLAMA_BASE_URL=base,
+                             VLM_MODEL="", PATH=os.environ["PATH"]),
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("VLM_MODEL must be set", result.stderr)
+                self.assertEqual(FakeHandler.post_count, 0)
+                self.assertEqual(server.RequestHandlerClass.post_count, 0)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
 
     def test_wrong_model_fails(self):
         result = self.run_smoke(body={

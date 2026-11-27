@@ -2,9 +2,9 @@
 # Local smoke test against a running gateway + Ollama.
 # Posts three evaluation images and prints metadata only — never image bytes,
 # OCR text, or extracted field values.
-# Usage: bash scripts/smoke_local.sh
+# Usage: VLM_MODEL=<configured model id> bash scripts/smoke_local.sh
 # Env: GATEWAY_URL (default http://127.0.0.1:8080),
-#      OLLAMA_BASE_URL (default http://127.0.0.1:11434), VLM_MODEL (optional check)
+#      OLLAMA_BASE_URL (default http://127.0.0.1:11434), VLM_MODEL (required)
 # VRAM reports peak memory.used over time, using the maximum across all GPUs.
 set -uo pipefail
 
@@ -14,6 +14,10 @@ cd "$repo_root"
 gateway_url="${GATEWAY_URL:-http://127.0.0.1:8080}"
 ollama_url="${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
 expected_model="${VLM_MODEL:-}"
+if [[ -z "$expected_model" ]]; then
+  printf 'VLM_MODEL must be set to the configured gateway model\n' >&2
+  exit 1
+fi
 
 tmp_dir="$(mktemp -d)"
 cleanup() {
