@@ -39,7 +39,7 @@ PROMPT = "Extract the invoice or receipt fields as JSON."
 PROMPT_VERSION = "extract-v1"
 PIPELINE_VERSION = "v1"
 RUNTIME_VERSION = "stage-a-eval-v1"
-GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 512, "num_ctx": 8192}
+GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 1024, "num_ctx": 8192}
 GATEWAY_PROVIDERS = {"ollama"}
 
 

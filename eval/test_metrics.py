@@ -118,16 +118,18 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     (tmp_path / "fixtures").mkdir()
     (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
     output = tmp_path / "report.json"
-    monkeypatch.setattr(
-        run_eval,
-        "_post_json",
-        lambda *_args: {
+    sent_payloads = []
+
+    def fake_post_json(_url, payload, _token):
+        sent_payloads.append(payload)
+        return {
             "provider": "ollama",
             "model": "gateway-model:7b",
             "structured": {"supplier_name": "ABC"},
             "latency_ms": 17,
-        },
-    )
+        }
+
+    monkeypatch.setattr(run_eval, "_post_json", fake_post_json)
 
     assert run_eval.evaluate("ollama", manifest_path, output) == 0
     report = json.loads(output.read_text(encoding="utf-8"))
@@ -139,9 +141,11 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert report["provenance"]["runtime"]["python"]
     assert report["provenance"]["generation_config"] == {
         "temperature": 0.0,
-        "max_tokens": 512,
+        "max_tokens": 1024,
         "num_ctx": 8192,
     }
+    assert sent_payloads[0]["options"] == report["provenance"]["generation_config"]
+    assert sent_payloads[0]["options"]["max_tokens"] != 512
     assert len(report["provenance"]["manifest_sha256"]) == 64
     assert report["results"][0]["provider"] == "ollama"
     assert report["results"][0]["model"] == "gateway-model:7b"
