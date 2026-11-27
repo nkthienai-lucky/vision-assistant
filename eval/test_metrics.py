@@ -146,7 +146,7 @@ def test_text_metrics_are_absent_when_no_ground_truth_text():
     assert report["text_fields_compared"] == 0
 
 
-def test_runner_rejects_ground_truth_with_no_non_null_fields(tmp_path):
+def test_runner_accepts_ground_truth_with_explicit_absent_fields(tmp_path):
     manifest = {
         "entries": [
             {
@@ -170,10 +170,132 @@ def test_runner_rejects_ground_truth_with_no_non_null_fields(tmp_path):
     result = evaluate("mock", manifest_path, output)
     report = json.loads(output.read_text(encoding="utf-8"))
 
-    assert result == 1
+    assert result == 0
+    assert report["totals"]["completed"] == 1
+    assert report["results"][0]["status"] == "completed"
+    assert report["results"][0]["total_fields"] == 2
+    assert report["results"][0]["field_accuracy"] == 1.0
+
+
+def test_score_extraction_counts_explicit_null_as_known_absence():
+    report = score_extraction({"tax_id": None}, {"tax_id": None})
+    omitted = score_extraction({"tax_id": None}, {})
+    hallucinated = score_extraction({"tax_id": None}, {"tax_id": "1234567890"})
+
+    assert report["tax_id_correct"] is True
+    assert omitted["tax_id_correct"] is True
+    assert report["total_fields"] == 1
+    assert hallucinated["tax_id_correct"] is False
+
+
+def test_score_extraction_omits_unknown_ground_truth_fields():
+    report = score_extraction({"supplier_name": "ABC"}, {"supplier_name": "ABC", "tax_id": "123"})
+
+    assert report["total_fields"] == 1
+    assert "tax_id_correct" not in report
+
+
+def test_score_extraction_scores_missing_text_as_empty_string():
+    report = score_extraction({"supplier_name": "ABC"}, {})
+
+    assert report["cer"] == 1.0
+    assert report["diacritic_error_rate"] == 0.0
+    assert report["text_fields_compared"] == 1
+    assert report["missing_text_fields"] == 1
+
+
+def test_aggregate_omits_unavailable_latency_and_counts_it():
+    from run_eval import aggregate
+
+    report = aggregate([
+        {"field_accuracy": 1.0, "latency_ms": None},
+        {"field_accuracy": 1.0, "latency_ms": float("nan")},
+        {"field_accuracy": 1.0, "latency_ms": float("inf")},
+        {"field_accuracy": 0.5, "latency_ms": 20.0},
+    ])
+
+    assert report["mean_latency_ms"] == 20.0
+    assert report["missing_latency_count"] == 3
+
+
+def test_evaluation_rejects_nonfinite_latency(tmp_path, monkeypatch):
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC"},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+
+    import run_eval
+
+    monkeypatch.setattr(
+        run_eval,
+        "run_gateway",
+        lambda *_args: {
+            "structured": {"supplier_name": "ABC"},
+            "model": "test",
+            "latency_ms": float("nan"),
+        },
+    )
+
+    assert run_eval.evaluate("ollama", manifest_path, output) == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
     assert report["totals"]["failed"] == 1
-    assert report["results"][0]["status"] == "failed"
-    assert report["results"][0]["error_class"] == "missing_ground_truth"
+    assert report["results"][0]["error_class"] == "invalid_latency"
+    assert report["quality_baseline"] is False
+
+
+def test_evaluation_marks_partial_coverage_as_incomplete(tmp_path):
+    manifest = {
+        "entries": [
+            {
+                "id": "ready",
+                "path": "fixtures/ready.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"tax_id": None},
+            },
+            {
+                "id": "missing",
+                "path": "fixtures/missing.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "needs_asset",
+                "ground_truth": {"tax_id": None},
+            },
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "ready.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+
+    from run_eval import evaluate
+
+    assert evaluate("mock", manifest_path, output) == 2
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["quality_baseline"] is False
+    assert report["complete"] is False
+    assert report["coverage"] == {
+        "completed": 1,
+        "eligible": 1,
+        "total": 2,
+        "skipped": 1,
+        "failed": 0,
+    }
 
 
 def test_mock_run_marks_report_as_non_quality_baseline(tmp_path):

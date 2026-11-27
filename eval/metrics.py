@@ -121,9 +121,14 @@ def score_extraction(expected: dict[str, Any], actual: dict[str, Any]) -> dict[s
     missing: list[str] = []
     cer_values: list[float] = []
     diacritic_values: list[float] = []
+    missing_text_fields = 0
     for field, expected_value in expected.items():
         present = field in actual
-        matches = present and _fields_match(field, expected_value, actual[field])
+        matches = (
+            _fields_match(field, expected_value, actual.get(field))
+            if expected_value is None
+            else present and _fields_match(field, expected_value, actual[field])
+        )
         report[f"{field}_correct"] = matches
         if matches:
             correct += 1
@@ -131,16 +136,19 @@ def score_extraction(expected: dict[str, Any], actual: dict[str, Any]) -> dict[s
             missing.append(field)
         if field in TEXT_FIELDS and isinstance(expected_value, str):
             actual_text = actual.get(field)
-            if isinstance(actual_text, str):
-                cer_values.append(cer(expected_value, actual_text))
-                diacritic_values.append(
-                    diacritic_error_rate(expected_value, actual_text)
-                )
+            if not isinstance(actual_text, str):
+                actual_text = ""
+                missing_text_fields += 1
+            cer_values.append(cer(expected_value, actual_text))
+            diacritic_values.append(
+                diacritic_error_rate(expected_value, actual_text)
+            )
     total = len(expected)
     report["correct_fields"] = correct
     report["total_fields"] = total
     report["field_accuracy"] = (correct / total) if total else 0.0
     report["missing_fields"] = missing
+    report["missing_text_fields"] = missing_text_fields
     if cer_values:
         report["cer"] = round(statistics.fmean(cer_values), 4)
         report["diacritic_error_rate"] = round(statistics.fmean(diacritic_values), 4)

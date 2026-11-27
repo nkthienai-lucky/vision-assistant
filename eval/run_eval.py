@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import statistics
 import sys
@@ -87,14 +88,21 @@ def aggregate(scored: list[dict[str, Any]]) -> dict[str, Any]:
     """Mean accuracy, latency and text error rates over completed entries."""
     if not scored:
         return {}
+    latencies = [
+        r["latency_ms"]
+        for r in scored
+        if isinstance(r.get("latency_ms"), (int, float))
+        and not isinstance(r.get("latency_ms"), bool)
+        and math.isfinite(r["latency_ms"])
+    ]
     result: dict[str, Any] = {
         "mean_field_accuracy": round(
             statistics.fmean(r["field_accuracy"] for r in scored), 4
         ),
-        "mean_latency_ms": round(
-            statistics.fmean(r["latency_ms"] or 0 for r in scored), 1
-        ),
+        "missing_latency_count": len(scored) - len(latencies),
     }
+    if latencies:
+        result["mean_latency_ms"] = round(statistics.fmean(latencies), 1)
     cer_values = [r["cer"] for r in scored if "cer" in r]
     if cer_values:
         result["mean_cer"] = round(statistics.fmean(cer_values), 4)
@@ -118,6 +126,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
     results: list[dict[str, Any]] = []
     skipped = 0
     failed = 0
+    eligible = 0
 
     for entry in manifest["entries"]:
         image_path = root / entry["path"]
@@ -125,11 +134,8 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
             skipped += 1
             results.append({"id": entry["id"], "status": "skipped", "reason": "needs_asset"})
             continue
-        expected = {
-            field: value
-            for field, value in entry["ground_truth"].items()
-            if value is not None
-        }
+        eligible += 1
+        expected = dict(entry["ground_truth"])
         if not expected:
             failed += 1
             results.append(
@@ -149,6 +155,17 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
             failed += 1
             results.append(
                 {"id": entry["id"], "status": "failed", "error_class": str(error)}
+            )
+            continue
+        latency = output.get("latency_ms")
+        if latency is not None and (
+            isinstance(latency, bool)
+            or not isinstance(latency, (int, float))
+            or not math.isfinite(latency)
+        ):
+            failed += 1
+            results.append(
+                {"id": entry["id"], "status": "failed", "error_class": "invalid_latency"}
             )
             continue
         actual = output["structured"] if isinstance(output["structured"], dict) else {}
@@ -176,9 +193,20 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
             "skipped": skipped,
             "failed": failed,
         },
+        "coverage": {
+            "completed": len(scored),
+            "eligible": eligible,
+            "total": len(manifest["entries"]),
+            "skipped": skipped,
+            "failed": failed,
+        },
+        "complete": len(scored) == eligible == len(manifest["entries"]),
         # A mock run exercises wiring only; publishing numeric aggregates for
         # it invites readers to mistake empty extractions for a quality score.
-        "quality_baseline": provider != "mock" and bool(scored),
+        "quality_baseline": (
+            provider != "mock"
+            and len(scored) == eligible == len(manifest["entries"])
+        ),
         "aggregate": aggregate(scored) if provider != "mock" else {},
         "results": results,
     }
