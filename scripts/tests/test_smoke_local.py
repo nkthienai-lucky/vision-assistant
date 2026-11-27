@@ -38,7 +38,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
 
 
 class SmokeLocalContractTests(unittest.TestCase):
-    def run_smoke(self, status=200, body=None, fake_nvidia=None, post_delay=0):
+    def run_smoke(self, status=200, body=None, fake_nvidia=None, fake_sleep=None, post_delay=0):
         if body is None:
             body = {
                 "request_id": "smoke-local-0",
@@ -61,12 +61,18 @@ class SmokeLocalContractTests(unittest.TestCase):
                 root = Path(temporary)
                 scripts = root / "scripts"
                 scripts.mkdir()
-                if fake_nvidia:
+                pid_file = root / "sampler-pids.txt"
+                if fake_nvidia or fake_sleep:
                     bin_dir = root / "bin"
                     bin_dir.mkdir()
-                    fake_path = bin_dir / "nvidia-smi"
-                    fake_path.write_text(fake_nvidia, encoding="utf-8")
-                    fake_path.chmod(0o755)
+                    if fake_nvidia:
+                        fake_path = bin_dir / "nvidia-smi"
+                        fake_path.write_text(fake_nvidia, encoding="utf-8")
+                        fake_path.chmod(0o755)
+                    if fake_sleep:
+                        sleep_path = bin_dir / "sleep"
+                        sleep_path.write_text(fake_sleep, encoding="utf-8")
+                        sleep_path.chmod(0o755)
                     env_path = f"{bin_dir}:{os.environ['PATH']}"
                 else:
                     env_path = os.environ["PATH"]
@@ -77,11 +83,18 @@ class SmokeLocalContractTests(unittest.TestCase):
                     (fixtures / name).write_bytes(b"not-a-real-image")
                 base = f"http://127.0.0.1:{server.server_port}"
                 env = dict(os.environ, GATEWAY_URL=base, OLLAMA_BASE_URL=base,
-                           VLM_MODEL="smoke-test-model", PATH=env_path)
-                return subprocess.run(
+                           VLM_MODEL="smoke-test-model", PATH=env_path,
+                           SAMPLER_PID_FILE=str(pid_file))
+                result = subprocess.run(
                     ["bash", str(scripts / "smoke_local.sh")], cwd=root, env=env,
                     text=True, capture_output=True, timeout=10,
                 )
+                if fake_sleep:
+                    pids = {int(line) for line in pid_file.read_text(encoding="utf-8").splitlines()}
+                    for pid in pids:
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
+                return result
         finally:
             server.shutdown()
             server.server_close()
@@ -122,15 +135,22 @@ class SmokeLocalContractTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assert_no_sensitive_output(result)
 
-    def test_multi_gpu_sampler_reports_max_peak_and_stops(self):
+    def test_multi_gpu_sampler_reports_peak_and_child_exits_after_request(self):
         fake_nvidia = '''#!/usr/bin/env bash
+set -e
 if [[ "$1" == "--query-gpu=memory.used" ]]; then
   if [[ "$2" == "--format=csv,noheader,nounits" ]]; then
     printf '100\\n250\\n'
   fi
 fi
 '''
-        result = self.run_smoke(body=None, fake_nvidia=fake_nvidia, post_delay=1.3)
+        fake_sleep = '''#!/usr/bin/env bash
+printf '%s\\n' "$$" >> "$SAMPLER_PID_FILE"
+exec /bin/sleep "$@"
+'''
+        result = self.run_smoke(
+            body=None, fake_nvidia=fake_nvidia, fake_sleep=fake_sleep, post_delay=1.3
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("peak_vram_mib=250", result.stdout)
         self.assert_no_sensitive_output(result)
