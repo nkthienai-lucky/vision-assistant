@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import math
 import os
+import platform
 import statistics
 import sys
 import urllib.error
@@ -34,6 +36,11 @@ PROVIDER_PRIVACY = {
     "modal": "explicit_consent",
 }
 PROMPT = "Extract the invoice or receipt fields as JSON."
+PROMPT_VERSION = "extract-v1"
+PIPELINE_VERSION = "v1"
+RUNTIME_VERSION = "stage-a-eval-v1"
+GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 512, "num_ctx": 8192}
+GATEWAY_PROVIDERS = {"ollama"}
 
 
 class ProviderFailure(RuntimeError):
@@ -59,6 +66,8 @@ def run_mock(_path: Path, entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, Any]:
+    if provider not in GATEWAY_PROVIDERS:
+        raise ProviderFailure("unsupported_gateway_provider")
     base_url = os.environ.get("VISION_ASSISTANT_GATEWAY", "http://127.0.0.1:8080")
     token = os.environ.get("VISION_ASSISTANT_TOKEN")
     payload = {
@@ -71,11 +80,17 @@ def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, A
         },
         "prompt": PROMPT,
         "schema_id": SCHEMA_IDS[entry["document_type"]],
+        "options": GENERATION_CONFIG,
     }
     response = _post_json(f"{base_url.rstrip('/')}/v1/analyze", payload, token)
+    actual_provider = response.get("provider")
+    actual_model = response.get("model")
+    if actual_provider != provider or not isinstance(actual_model, str) or not actual_model:
+        raise ProviderFailure("provider_identity_mismatch")
     return {
+        "provider": actual_provider,
         "structured": response.get("structured") or {},
-        "model": response.get("model"),
+        "model": actual_model,
         "latency_ms": response.get("latency_ms"),
     }
 
@@ -121,7 +136,10 @@ def aggregate(scored: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
-    manifest = load_manifest(manifest_path)
+    if provider != "mock" and provider not in GATEWAY_PROVIDERS:
+        raise ProviderFailure("unsupported_gateway_provider")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
     root = manifest_path.parent
     results: list[dict[str, Any]] = []
     skipped = 0
@@ -176,6 +194,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
                 "status": "completed",
                 "slice": entry["slice"],
                 "document_type": entry["document_type"],
+                "provider": output.get("provider", "mock"),
                 "model": output.get("model"),
                 "latency_ms": output.get("latency_ms"),
                 **score,
@@ -183,10 +202,32 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
         )
 
     scored = [result for result in results if result["status"] == "completed"]
+    actual_providers = sorted({result["provider"] for result in scored})
+    actual_models = sorted({result["model"] for result in scored if result.get("model")})
+    actual_provider: str | list[str] | None = (
+        actual_providers[0] if len(actual_providers) == 1 else actual_providers or None
+    )
+    actual_model: str | list[str] | None = (
+        actual_models[0] if len(actual_models) == 1 else actual_models or None
+    )
     report = {
         "schema_version": 1,
         "provider": provider,
+        "requested_provider": provider,
         "manifest": str(manifest_path),
+        "provenance": {
+            "actual_provider": actual_provider,
+            "actual_model": actual_model,
+            "runtime": {
+                "version": RUNTIME_VERSION,
+                "python": platform.python_version(),
+            },
+            "generation_config": GENERATION_CONFIG,
+            "pipeline_version": PIPELINE_VERSION,
+            "schema_ids": sorted(set(SCHEMA_IDS.values())),
+            "prompt_version": PROMPT_VERSION,
+            "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        },
         "totals": {
             "entries": len(manifest["entries"]),
             "completed": len(scored),

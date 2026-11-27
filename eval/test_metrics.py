@@ -83,6 +83,109 @@ def test_manifest_has_twenty_unique_entries_with_slices():
             assert (EVAL_DIR / entry["path"]).exists() is False
 
 
+def test_provider_identity_rejects_unsupported_gateway_providers(tmp_path):
+    from run_eval import ProviderFailure, evaluate
+
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps({"entries": []}), encoding="utf-8")
+    for provider in ("llama-cpp", "modal"):
+        try:
+            evaluate(provider, manifest_path, tmp_path / f"{provider}.json")
+        except ProviderFailure as error:
+            assert str(error) == "unsupported_gateway_provider"
+        else:
+            raise AssertionError(f"{provider} must not be routed through the Ollama gateway")
+        assert not (tmp_path / f"{provider}.json").exists()
+
+
+def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, monkeypatch):
+    import run_eval
+
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC"},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(
+        run_eval,
+        "_post_json",
+        lambda *_args: {
+            "provider": "ollama",
+            "model": "gateway-model:7b",
+            "structured": {"supplier_name": "ABC"},
+            "latency_ms": 17,
+        },
+    )
+
+    assert run_eval.evaluate("ollama", manifest_path, output) == 0
+    report = json.loads(output.read_text(encoding="utf-8"))
+
+    assert report["requested_provider"] == "ollama"
+    assert report["provenance"]["actual_provider"] == "ollama"
+    assert report["provenance"]["actual_model"] == "gateway-model:7b"
+    assert report["provenance"]["pipeline_version"] == "v1"
+    assert report["provenance"]["runtime"]["python"]
+    assert report["provenance"]["generation_config"] == {
+        "temperature": 0.0,
+        "max_tokens": 512,
+        "num_ctx": 8192,
+    }
+    assert len(report["provenance"]["manifest_sha256"]) == 64
+    assert report["results"][0]["provider"] == "ollama"
+    assert report["results"][0]["model"] == "gateway-model:7b"
+    assert "bytes" not in json.dumps(report)
+
+
+def test_runner_rejects_gateway_provider_or_model_mismatch(tmp_path, monkeypatch):
+    import run_eval
+
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC"},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+    monkeypatch.setattr(
+        run_eval,
+        "_post_json",
+        lambda *_args: {
+            "provider": "modal",
+            "model": "gateway-model:7b",
+            "structured": {"supplier_name": "ABC"},
+            "latency_ms": 17,
+        },
+    )
+
+    assert run_eval.evaluate("ollama", manifest_path, output) == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["results"][0]["status"] == "failed"
+    assert report["results"][0]["error_class"] == "provider_identity_mismatch"
+    assert "model" not in report["results"][0]
+
+
 def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):
     output = tmp_path / "mock.json"
 
