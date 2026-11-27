@@ -5,6 +5,7 @@
 # Usage: bash scripts/smoke_local.sh
 # Env: GATEWAY_URL (default http://127.0.0.1:8080),
 #      OLLAMA_BASE_URL (default http://127.0.0.1:11434), VLM_MODEL (optional check)
+# VRAM reports peak memory.used over time, using the maximum across all GPUs.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -98,8 +99,12 @@ PY
       (
         while :; do
           timestamp="$(date +%s)"
-          if memory="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null)" && [[ "$memory" =~ ^[0-9]+$ ]]; then
-            printf '%s,%s\n' "$timestamp" "$memory" >>"$sample_file"
+          if memory="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null)"; then
+            while IFS= read -r value; do
+              if [[ "$value" =~ ^[0-9]+$ ]]; then
+                printf '%s,%s\n' "$timestamp" "$value" >>"$sample_file"
+              fi
+            done <<<"$memory"
           fi
           sleep 1
         done
@@ -156,6 +161,8 @@ except (json.JSONDecodeError, UnicodeDecodeError, OSError):
     raise SystemExit("invalid JSON response")
 if not isinstance(payload, dict):
     raise SystemExit("invalid response object")
+if not isinstance(payload.get("request_id"), str) or not payload["request_id"]:
+    raise SystemExit("invalid request_id")
 if payload.get("provider") != "ollama":
     raise SystemExit("unexpected provider")
 if not isinstance(payload.get("model"), str) or not payload["model"]:
@@ -168,10 +175,17 @@ if not isinstance(payload.get("latency_ms"), int) or isinstance(payload["latency
     raise SystemExit("invalid latency")
 if not isinstance(payload.get("needs_review"), bool):
     raise SystemExit("invalid needs_review")
-if not isinstance(payload.get("warnings", []), list):
+if not isinstance(payload.get("warnings"), list) or not all(isinstance(item, str) for item in payload["warnings"]):
     raise SystemExit("invalid warnings")
 if not isinstance(payload.get("structured"), dict):
     raise SystemExit("invalid structured output")
+if any(
+    warning.startswith("schema ") and (
+        " validation failed:" in warning or " unavailable" in warning
+    )
+    for warning in payload["warnings"]
+):
+    raise SystemExit("schema validation failed")
 PY
   then
     printf 'PASS %s: ' "$label"
@@ -183,7 +197,11 @@ with open(sys.argv[1], encoding="utf-8") as response_file:
 print(
     f"provider=ollama model={payload['model']} latency_ms={payload['latency_ms']} "
     f"needs_review={payload['needs_review']} warnings={len(payload.get('warnings') or [])} "
-    "schema_valid=True"
+    "schema_status=valid" if not any(
+        warning.startswith("schema ") and (
+            " validation failed:" in warning or " unavailable" in warning
+        ) for warning in payload.get("warnings", [])
+    ) else "schema_status=invalid"
 )
 PY
     printf '  peak_vram_mib=%s\n' "$peak_mib"

@@ -98,8 +98,8 @@ bash scripts/smoke_local.sh
 ```
 
 Script chỉ in metadata (provider, model, latency, needs_review, số warning,
-trạng thái schema và peak VRAM đo được theo MiB) — không in nội dung ảnh, OCR
-text hay giá trị trích xuất. Nếu thiếu `nvidia-smi`, VRAM được báo là
+trạng thái schema (lấy từ cảnh báo validation của gateway) và peak VRAM đo được
+theo MiB) — không in nội dung ảnh, OCR text hay giá trị trích xuất. Nếu thiếu `nvidia-smi`, VRAM được báo là
 `unavailable`, không phải 0. Kiểm tra hợp đồng HTTP/parser không cần model hoặc
 ảnh thật:
 

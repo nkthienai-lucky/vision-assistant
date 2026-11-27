@@ -17,6 +17,7 @@ SENSITIVE = "SENSITIVE-DO-NOT-PRINT"
 class FakeHandler(http.server.BaseHTTPRequestHandler):
     status = 200
     response_body = b""
+    post_delay = 0
 
     def do_GET(self):
         self.send_response(200)
@@ -24,6 +25,9 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'{"models":[]}')
 
     def do_POST(self):
+        if self.post_delay:
+            import time
+            time.sleep(self.post_delay)
         self.send_response(self.status)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -34,7 +38,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
 
 
 class SmokeLocalContractTests(unittest.TestCase):
-    def run_smoke(self, status=200, body=None):
+    def run_smoke(self, status=200, body=None, fake_nvidia=None, post_delay=0):
         if body is None:
             body = {
                 "request_id": "smoke-local-0",
@@ -47,6 +51,7 @@ class SmokeLocalContractTests(unittest.TestCase):
                 "needs_review": False,
             }
         FakeHandler.status = status
+        FakeHandler.post_delay = post_delay
         FakeHandler.response_body = body if isinstance(body, bytes) else json.dumps(body).encode()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -56,6 +61,15 @@ class SmokeLocalContractTests(unittest.TestCase):
                 root = Path(temporary)
                 scripts = root / "scripts"
                 scripts.mkdir()
+                if fake_nvidia:
+                    bin_dir = root / "bin"
+                    bin_dir.mkdir()
+                    fake_path = bin_dir / "nvidia-smi"
+                    fake_path.write_text(fake_nvidia, encoding="utf-8")
+                    fake_path.chmod(0o755)
+                    env_path = f"{bin_dir}:{os.environ['PATH']}"
+                else:
+                    env_path = os.environ["PATH"]
                 shutil.copy2(SOURCE_SCRIPT, scripts / "smoke_local.sh")
                 fixtures = root / "eval" / "fixtures"
                 fixtures.mkdir(parents=True)
@@ -63,7 +77,7 @@ class SmokeLocalContractTests(unittest.TestCase):
                     (fixtures / name).write_bytes(b"not-a-real-image")
                 base = f"http://127.0.0.1:{server.server_port}"
                 env = dict(os.environ, GATEWAY_URL=base, OLLAMA_BASE_URL=base,
-                           VLM_MODEL="smoke-test-model")
+                           VLM_MODEL="smoke-test-model", PATH=env_path)
                 return subprocess.run(
                     ["bash", str(scripts / "smoke_local.sh")], cwd=root, env=env,
                     text=True, capture_output=True, timeout=10,
@@ -76,6 +90,51 @@ class SmokeLocalContractTests(unittest.TestCase):
     def assert_no_sensitive_output(self, result):
         self.assertNotIn(SENSITIVE, result.stdout + result.stderr)
 
+    def test_missing_request_id_fails(self):
+        response = {
+            "provider": "ollama", "model": "smoke-test-model", "text": SENSITIVE,
+            "structured": {"secret": SENSITIVE}, "warnings": [], "latency_ms": 17,
+            "needs_review": False,
+        }
+        result = self.run_smoke(body=response)
+        self.assertNotEqual(result.returncode, 0)
+        self.assert_no_sensitive_output(result)
+
+    def test_schema_failure_warning_reports_invalid_schema(self):
+        response = {
+            "request_id": "smoke-local-0", "provider": "ollama",
+            "model": "smoke-test-model", "text": SENSITIVE, "structured": {},
+            "warnings": ["schema invoice_v1 version v1 validation failed: " + SENSITIVE],
+            "latency_ms": 17, "needs_review": True,
+        }
+        result = self.run_smoke(body=response)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("schema_status=valid", result.stdout)
+        self.assert_no_sensitive_output(result)
+
+    def test_invalid_structured_shape_fails(self):
+        response = {
+            "request_id": "smoke-local-0", "provider": "ollama",
+            "model": "smoke-test-model", "text": SENSITIVE, "structured": None,
+            "warnings": [], "latency_ms": 17, "needs_review": False,
+        }
+        result = self.run_smoke(body=response)
+        self.assertNotEqual(result.returncode, 0)
+        self.assert_no_sensitive_output(result)
+
+    def test_multi_gpu_sampler_reports_max_peak_and_stops(self):
+        fake_nvidia = '''#!/usr/bin/env bash
+if [[ "$1" == "--query-gpu=memory.used" ]]; then
+  if [[ "$2" == "--format=csv,noheader,nounits" ]]; then
+    printf '100\\n250\\n'
+  fi
+fi
+'''
+        result = self.run_smoke(body=None, fake_nvidia=fake_nvidia, post_delay=1.3)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("peak_vram_mib=250", result.stdout)
+        self.assert_no_sensitive_output(result)
+
     def test_valid_response_reports_only_contract_metadata(self):
         result = self.run_smoke()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -83,7 +142,7 @@ class SmokeLocalContractTests(unittest.TestCase):
         self.assertIn("provider=ollama", result.stdout)
         self.assertIn("latency_ms=17", result.stdout)
         self.assertIn("needs_review=False", result.stdout)
-        self.assertIn("schema_valid=True", result.stdout)
+        self.assertIn("schema_status=valid", result.stdout)
         self.assert_no_sensitive_output(result)
 
     def test_non_2xx_response_fails_without_body(self):
