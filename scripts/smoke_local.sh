@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
 # Local smoke test against a running gateway + Ollama.
-#
-# Posts three evaluation images (clean invoice, small text, receipt) and checks
-# the response contract. It prints only metadata — never image bytes, OCR text
-# or extracted field values.
-#
+# Posts three evaluation images and prints metadata only — never image bytes,
+# OCR text, or extracted field values.
 # Usage: bash scripts/smoke_local.sh
-# Env:   GATEWAY_URL (default http://127.0.0.1:8080)
-#        OLLAMA_BASE_URL (default http://127.0.0.1:11434)
+# Env: GATEWAY_URL (default http://127.0.0.1:8080),
+#      OLLAMA_BASE_URL (default http://127.0.0.1:11434), VLM_MODEL (optional check)
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,6 +12,17 @@ cd "$repo_root"
 
 gateway_url="${GATEWAY_URL:-http://127.0.0.1:8080}"
 ollama_url="${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
+expected_model="${VLM_MODEL:-}"
+
+tmp_dir="$(mktemp -d)"
+cleanup() {
+  if [[ -n "${sampler_pid:-}" ]]; then
+    kill "$sampler_pid" 2>/dev/null || true
+    wait "$sampler_pid" 2>/dev/null || true
+  fi
+  rm -rf "$tmp_dir"
+}
+trap cleanup EXIT
 
 if ! command -v curl >/dev/null 2>&1; then
   printf 'curl is required\n' >&2
@@ -26,11 +34,11 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 if ! curl --silent --fail --max-time 5 "${ollama_url}/api/tags" >/dev/null; then
-  printf 'Ollama is not reachable at %s. Start it with: ollama serve\n' "$ollama_url" >&2
+  printf 'Ollama is not reachable. Start it with: ollama serve\n' >&2
   exit 1
 fi
 if ! curl --silent --fail --max-time 5 "${gateway_url}/health" >/dev/null; then
-  printf 'Gateway is not reachable at %s. Start it with: cargo run\n' "$gateway_url" >&2
+  printf 'Gateway is not reachable. Start it with: cargo run\n' >&2
   exit 1
 fi
 
@@ -55,11 +63,9 @@ fi
 
 failures=0
 for index in "${!images[@]}"; do
-  entry="${images[$index]}"
-  IFS='|' read -r path schema_id label <<<"$entry"
+  IFS='|' read -r path schema_id label <<<"${images[$index]}"
 
-  payload="$(
-    python3 - "$path" "$schema_id" "$index" <<'PY'
+  if ! python3 - "$path" "$schema_id" "$index" >"$tmp_dir/payload.json" <<'PY'
 import base64
 import json
 import sys
@@ -77,50 +83,116 @@ print(json.dumps({
     "schema_id": schema_id,
 }))
 PY
-  )"
+  then
+    printf 'FAIL %s: could not prepare request\n' "$label" >&2
+    failures=$((failures + 1))
+    continue
+  fi
 
-  response="$(curl --silent --show-error --max-time 300 \
+  sample_file="$tmp_dir/vram-$index.csv"
+  sampler_pid=""
+  vram_available=0
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    if nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits >/dev/null 2>&1; then
+      vram_available=1
+      (
+        while :; do
+          timestamp="$(date +%s)"
+          if memory="$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null)" && [[ "$memory" =~ ^[0-9]+$ ]]; then
+            printf '%s,%s\n' "$timestamp" "$memory" >>"$sample_file"
+          fi
+          sleep 1
+        done
+      ) &
+      sampler_pid=$!
+    fi
+  fi
+
+  request_ok=0
+  if curl --silent --show-error --fail-with-body --max-time 300 \
     --request POST \
     --header 'Content-Type: application/json' \
-    --data "$payload" \
-    "${gateway_url}/v1/analyze")"
+    --data-binary "@$tmp_dir/payload.json" \
+    --output "$tmp_dir/response.json" \
+    "${gateway_url}/v1/analyze" 2>"$tmp_dir/curl-error"; then
+    request_ok=1
+  fi
 
-  printf '%s' "$response" | python3 - "$label" <<'PY'
+  if [[ -n "$sampler_pid" ]]; then
+    kill "$sampler_pid" 2>/dev/null || true
+    wait "$sampler_pid" 2>/dev/null || true
+    sampler_pid=""
+  fi
+
+  if [ "$vram_available" -eq 1 ]; then
+    peak_mib="$(python3 - "$sample_file" <<'PY'
+import sys
+from pathlib import Path
+try:
+    values = [int(line.rstrip().split(",", 1)[1]) for line in Path(sys.argv[1]).read_text().splitlines()]
+except (FileNotFoundError, IndexError, ValueError):
+    values = []
+print(max(values) if values else "unavailable")
+PY
+)"
+  else
+    peak_mib="unavailable"
+  fi
+
+  if [ "$request_ok" -ne 1 ]; then
+    printf 'FAIL %s: HTTP request failed; peak_vram_mib=%s\n' "$label" "$peak_mib" >&2
+    failures=$((failures + 1))
+    continue
+  fi
+
+  if python3 - "$tmp_dir/response.json" "$expected_model" <<'PY'
 import json
 import sys
 
-label = sys.argv[1]
 try:
-    payload = json.load(sys.stdin)
-except json.JSONDecodeError:
-    raise SystemExit(f"FAIL {label}: response was not JSON")
-
-required = {"request_id", "provider", "model", "text", "latency_ms", "needs_review"}
-missing = sorted(required - payload.keys())
-if missing:
-    raise SystemExit(f"FAIL {label}: missing response fields {missing}")
+    with open(sys.argv[1], encoding="utf-8") as response_file:
+        payload = json.load(response_file)
+except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+    raise SystemExit("invalid JSON response")
+if not isinstance(payload, dict):
+    raise SystemExit("invalid response object")
+if payload.get("provider") != "ollama":
+    raise SystemExit("unexpected provider")
+if not isinstance(payload.get("model"), str) or not payload["model"]:
+    raise SystemExit("invalid model")
+if sys.argv[2] and payload["model"] != sys.argv[2]:
+    raise SystemExit("unexpected model")
+if not isinstance(payload.get("text"), str):
+    raise SystemExit("invalid text field")
+if not isinstance(payload.get("latency_ms"), int) or isinstance(payload["latency_ms"], bool):
+    raise SystemExit("invalid latency")
+if not isinstance(payload.get("needs_review"), bool):
+    raise SystemExit("invalid needs_review")
+if not isinstance(payload.get("warnings", []), list):
+    raise SystemExit("invalid warnings")
 if not isinstance(payload.get("structured"), dict):
-    raise SystemExit(f"FAIL {label}: structured output is not an object")
-
+    raise SystemExit("invalid structured output")
+PY
+  then
+    printf 'PASS %s: ' "$label"
+    python3 - "$tmp_dir/response.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as response_file:
+    payload = json.load(response_file)
 print(
-    f"PASS {label}: model={payload['model']} "
-    f"latency_ms={payload['latency_ms']} "
-    f"needs_review={payload['needs_review']} "
-    f"warnings={len(payload.get('warnings') or [])} "
-    f"schema_valid={payload['structured'] is not None}"
+    f"provider=ollama model={payload['model']} latency_ms={payload['latency_ms']} "
+    f"needs_review={payload['needs_review']} warnings={len(payload.get('warnings') or [])} "
+    "schema_valid=True"
 )
 PY
-  if [ $? -ne 0 ]; then
+    printf '  peak_vram_mib=%s\n' "$peak_mib"
+  else
+    # Deliberately suppress parser diagnostics, which may contain response data.
+    printf 'FAIL %s: invalid response contract; peak_vram_mib=%s\n' "$label" "$peak_mib" >&2
     failures=$((failures + 1))
   fi
 done
-
-printf '\nGPU memory after smoke run:\n'
-if command -v nvidia-smi >/dev/null 2>&1; then
-  nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader || true
-else
-  printf 'nvidia-smi not available; VRAM not measured\n'
-fi
 
 if [ "$failures" -gt 0 ]; then
   printf '\n%d smoke case(s) failed\n' "$failures" >&2

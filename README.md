@@ -97,8 +97,16 @@ Smoke local (cần Ollama đang chạy và 3 ảnh eval):
 bash scripts/smoke_local.sh
 ```
 
-Script chỉ in metadata (model, latency, needs_review, số warning) — không in
-nội dung ảnh, OCR text hay giá trị trích xuất.
+Script chỉ in metadata (provider, model, latency, needs_review, số warning,
+trạng thái schema và peak VRAM đo được theo MiB) — không in nội dung ảnh, OCR
+text hay giá trị trích xuất. Nếu thiếu `nvidia-smi`, VRAM được báo là
+`unavailable`, không phải 0. Kiểm tra hợp đồng HTTP/parser không cần model hoặc
+ảnh thật:
+
+```bash
+python3 -I scripts/tests/test_smoke_local.py
+bash -n scripts/smoke_local.sh
+```
 
 ## Chạy demo Modal (GPU online) — CHƯA SẴN SÀNG
 
