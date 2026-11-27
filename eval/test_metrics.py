@@ -150,6 +150,7 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert sent_payloads[0]["options"] == report["provenance"]["generation_config"]
     assert sent_payloads[0]["options"]["max_tokens"] != 512
     assert len(report["provenance"]["manifest_sha256"]) == 64
+    assert report["provenance"]["gateway_runtime_version"] == "unavailable"
     assert report["provenance"]["gateway_versions"] == {
         "schema_version": "invoice_v1",
         "prompt_version": "extract-v1",
@@ -158,6 +159,8 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert report["results"][0]["provider"] == "ollama"
     assert report["results"][0]["model"] == "gateway-model:7b"
     assert report["results"][0]["schema_version"] == "invoice_v1"
+    assert report["results"][0]["prompt_version"] == "extract-v1"
+    assert report["results"][0]["pipeline_version"] == "v1"
     assert "bytes" not in json.dumps(report)
 
 
@@ -199,7 +202,7 @@ def test_runner_rejects_gateway_provider_or_model_mismatch(tmp_path, monkeypatch
     assert "model" not in report["results"][0]
 
 
-def test_runner_reports_gateway_provenance_version_mismatches(tmp_path, monkeypatch):
+def test_runner_rejects_gateway_schema_version_mismatch(tmp_path, monkeypatch):
     import run_eval
 
     manifest = {
@@ -220,28 +223,21 @@ def test_runner_reports_gateway_provenance_version_mismatches(tmp_path, monkeypa
     (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
     output = tmp_path / "report.json"
 
-    for field, wrong_value in (
-        ("schema_version", "invoice_v2"),
-        ("prompt_version", "extract-v2"),
-        ("pipeline_version", "v2"),
-    ):
-        response = {
-            "provider": "ollama",
-            "model": "gateway-model:7b",
-            "schema_version": "invoice_v1",
-            "prompt_version": "extract-v1",
-            "pipeline_version": "v1",
-            "structured": {"supplier_name": "ABC"},
-            "latency_ms": 17,
-        }
-        response[field] = wrong_value
-        monkeypatch.setattr(run_eval, "_post_json", lambda *_args, r=response: r)
+    response = {
+        "provider": "ollama",
+        "model": "gateway-model:7b",
+        "schema_version": "invoice_v2",
+        "prompt_version": "extract-v2",
+        "pipeline_version": "v2",
+        "structured": {"supplier_name": "ABC"},
+        "latency_ms": 17,
+    }
+    monkeypatch.setattr(run_eval, "_post_json", lambda *_args: response)
 
-        assert run_eval.evaluate("ollama", manifest_path, output) == 0
-        report = json.loads(output.read_text(encoding="utf-8"))
-        assert report["quality_baseline"] is True
-        assert report["results"][0][field] == wrong_value
-        assert report["provenance"]["gateway_versions"][field] == wrong_value
+    assert run_eval.evaluate("ollama", manifest_path, output) == 1
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["quality_baseline"] is False
+    assert report["results"][0]["error_class"] == "schema_version_mismatch"
 
 
 def test_runner_does_not_score_gateway_response_without_latency(tmp_path, monkeypatch):

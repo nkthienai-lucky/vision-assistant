@@ -101,6 +101,8 @@ def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, A
     for field in ("schema_version", "prompt_version", "pipeline_version"):
         if not isinstance(response.get(field), str) or not response[field]:
             raise ProviderFailure("invalid_gateway_response")
+    if response["schema_version"] != SCHEMA_IDS[entry["document_type"]]:
+        raise ProviderFailure("schema_version_mismatch")
     return {
         "provider": actual_provider,
         "structured": response.get("structured") or {},
@@ -250,6 +252,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
         "provenance": {
             "actual_provider": actual_provider,
             "actual_model": actual_model,
+            "gateway_runtime_version": "unavailable",
             "gateway_versions": {
                 "schema_version": observed_identity(actual_schema_versions) or "unavailable",
                 "prompt_version": observed_identity(actual_prompt_versions) or "unavailable",
