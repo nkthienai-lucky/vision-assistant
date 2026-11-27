@@ -4,8 +4,6 @@
 //! and maps the response back to `ProviderOutput`. Authentication, transport,
 //! and HTTP status mapping remain in this outgoing adapter.
 
-use std::future::Future;
-
 use base64::Engine as _;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -106,42 +104,37 @@ fn build_request<'a>(
 }
 
 impl VisionProvider for ModalProvider {
-    fn analyze(
-        &self,
-        request: AnalyzeRequest,
-    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send {
-        async move {
-            let body = build_request(&self.model, &request)?;
-            let response = self
-                .client
-                .post(self.endpoint()?)
-                .bearer_auth(&self.token)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
+    async fn analyze(&self, request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError> {
+        let body = build_request(&self.model, &request)?;
+        let response = self
+            .client
+            .post(self.endpoint()?)
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
 
-            let status = response.status();
-            let text = response
-                .text()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            if !status.is_success() {
-                return Err(status_error(status, &text));
-            }
-
-            let parsed: ModalResponse = serde_json::from_str(&text).map_err(|error| {
-                ProviderError::InvalidResponse(format!("invalid modal JSON: {error}"))
-            })?;
-
-            Ok(ProviderOutput {
-                text: parsed.text,
-                structured: parsed.structured,
-                usage: None,
-                model_id: parsed.model,
-                latency_ms: parsed.latency_ms,
-            })
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        if !status.is_success() {
+            return Err(status_error(status, &text));
         }
+
+        let parsed: ModalResponse = serde_json::from_str(&text).map_err(|error| {
+            ProviderError::InvalidResponse(format!("invalid modal JSON: {error}"))
+        })?;
+
+        Ok(ProviderOutput {
+            text: parsed.text,
+            structured: parsed.structured,
+            usage: None,
+            model_id: parsed.model,
+            latency_ms: parsed.latency_ms,
+        })
     }
 
     fn capabilities(&self) -> Capabilities {

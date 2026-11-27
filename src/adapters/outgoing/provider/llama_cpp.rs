@@ -5,7 +5,6 @@
 //! prompt construction rules, and validation remain in the domain/application
 //! layers.
 
-use std::future::Future;
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -59,57 +58,49 @@ impl LlamaCppProvider {
 
     /// Probes both llama-server capability endpoints, using whichever one can
     /// be read. An error is returned only when neither endpoint succeeds.
-    pub fn probe_capabilities(
-        &self,
-    ) -> impl Future<Output = Result<LlamaCapabilities, ProviderError>> + Send {
-        async move {
-            let models = self.get_json("/v1/models").await;
-            let props = self.get_json("/props").await;
-            match (models, props) {
-                (Err(models_error), Err(props_error)) => {
-                    Err(probe_error(models_error, props_error))
-                }
-                (Ok(models), Err(_)) => Ok(parse_models_capabilities_value(&models)),
-                (Err(_), Ok(props)) => Ok(parse_props_capabilities_value(&props)),
-                (Ok(models), Ok(props)) => {
-                    let from_models = parse_models_capabilities_value(&models);
-                    let from_props = parse_props_capabilities_value(&props);
-                    Ok(LlamaCapabilities {
-                        vision: from_models.vision || from_props.vision,
-                        structured_output: from_models.structured_output
-                            || from_props.structured_output,
-                        streaming: false,
-                        model_ids: if from_models.model_ids.is_empty() {
-                            from_props.model_ids
-                        } else {
-                            from_models.model_ids
-                        },
-                    })
-                }
+    pub async fn probe_capabilities(&self) -> Result<LlamaCapabilities, ProviderError> {
+        let models = self.get_json("/v1/models").await;
+        let props = self.get_json("/props").await;
+        match (models, props) {
+            (Err(models_error), Err(props_error)) => Err(probe_error(models_error, props_error)),
+            (Ok(models), Err(_)) => Ok(parse_models_capabilities_value(&models)),
+            (Err(_), Ok(props)) => Ok(parse_props_capabilities_value(&props)),
+            (Ok(models), Ok(props)) => {
+                let from_models = parse_models_capabilities_value(&models);
+                let from_props = parse_props_capabilities_value(&props);
+                Ok(LlamaCapabilities {
+                    vision: from_models.vision || from_props.vision,
+                    structured_output: from_models.structured_output
+                        || from_props.structured_output,
+                    streaming: false,
+                    model_ids: if from_models.model_ids.is_empty() {
+                        from_props.model_ids
+                    } else {
+                        from_models.model_ids
+                    },
+                })
             }
         }
     }
 
-    fn get_json(&self, path: &str) -> impl Future<Output = Result<Value, ProviderError>> + Send {
-        async move {
-            let response = self
-                .client
-                .get(self.endpoint(path)?)
-                .send()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            let status = response.status();
-            let text = response
-                .text()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            if !status.is_success() {
-                return Err(status_error(status, &text));
-            }
-            serde_json::from_str(&text).map_err(|error| {
-                ProviderError::InvalidResponse(format!("invalid capability JSON: {error}"))
-            })
+    async fn get_json(&self, path: &str) -> Result<Value, ProviderError> {
+        let response = self
+            .client
+            .get(self.endpoint(path)?)
+            .send()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        if !status.is_success() {
+            return Err(status_error(status, &text));
         }
+        serde_json::from_str(&text).map_err(|error| {
+            ProviderError::InvalidResponse(format!("invalid capability JSON: {error}"))
+        })
     }
 }
 
@@ -392,66 +383,61 @@ pub fn parse_props_capabilities(body: &str) -> LlamaCapabilities {
 }
 
 impl VisionProvider for LlamaCppProvider {
-    fn analyze(
-        &self,
-        request: AnalyzeRequest,
-    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send {
-        async move {
-            let started = Instant::now();
-            let body = build_request(&self.model, &request)?;
+    async fn analyze(&self, request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError> {
+        let started = Instant::now();
+        let body = build_request(&self.model, &request)?;
 
-            let response = self
-                .client
-                .post(self.endpoint("/v1/chat/completions")?)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
+        let response = self
+            .client
+            .post(self.endpoint("/v1/chat/completions")?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
 
-            let status = response.status();
-            let text = response
-                .text()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            if !status.is_success() {
-                return Err(status_error(status, &text));
-            }
-
-            let parsed: ChatResponse = serde_json::from_str(&text).map_err(|error| {
-                ProviderError::InvalidResponse(format!("invalid JSON: {error}"))
-            })?;
-            let choice = parsed.choices.into_iter().next().ok_or_else(|| {
-                ProviderError::InvalidResponse("chat response has no choices".to_owned())
-            })?;
-            let message = choice.message.content.ok_or_else(|| {
-                ProviderError::InvalidResponse("message has no content".to_owned())
-            })?;
-
-            let structured = if body.response_format.is_some() {
-                Some(serde_json::from_str(&message).map_err(|error| {
-                    ProviderError::InvalidResponse(format!("invalid structured output: {error}"))
-                })?)
-            } else {
-                None
-            };
-
-            let usage = parsed.usage.unwrap_or_default();
-            Ok(ProviderOutput {
-                text: message,
-                structured,
-                usage: Some(Usage {
-                    prompt_tokens: usage.prompt_tokens,
-                    completion_tokens: usage.completion_tokens,
-                    total_tokens: if usage.total_tokens > 0 {
-                        usage.total_tokens
-                    } else {
-                        usage.prompt_tokens.saturating_add(usage.completion_tokens)
-                    },
-                }),
-                model_id: self.model.clone(),
-                latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-            })
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        if !status.is_success() {
+            return Err(status_error(status, &text));
         }
+
+        let parsed: ChatResponse = serde_json::from_str(&text)
+            .map_err(|error| ProviderError::InvalidResponse(format!("invalid JSON: {error}")))?;
+        let choice = parsed.choices.into_iter().next().ok_or_else(|| {
+            ProviderError::InvalidResponse("chat response has no choices".to_owned())
+        })?;
+        let message = choice
+            .message
+            .content
+            .ok_or_else(|| ProviderError::InvalidResponse("message has no content".to_owned()))?;
+
+        let structured = if body.response_format.is_some() {
+            Some(serde_json::from_str(&message).map_err(|error| {
+                ProviderError::InvalidResponse(format!("invalid structured output: {error}"))
+            })?)
+        } else {
+            None
+        };
+
+        let usage = parsed.usage.unwrap_or_default();
+        Ok(ProviderOutput {
+            text: message,
+            structured,
+            usage: Some(Usage {
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                total_tokens: if usage.total_tokens > 0 {
+                    usage.total_tokens
+                } else {
+                    usage.prompt_tokens.saturating_add(usage.completion_tokens)
+                },
+            }),
+            model_id: self.model.clone(),
+            latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
     }
 
     fn capabilities(&self) -> Capabilities {

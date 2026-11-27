@@ -16,7 +16,7 @@ where
         matcher(when).method(POST).path("/api/chat");
         then.status(200)
             .header("content-type", "application/json")
-            .body(body.to_owned());
+            .body(body);
     });
     server
 }

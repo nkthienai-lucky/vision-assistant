@@ -82,6 +82,7 @@ where
             "/v1/analyze/stream",
             post(super::sse::analyze_stream::<O, V>),
         )
+        .layer(axum::middleware::from_fn(super::trace::trace_layer))
         .with_state(state)
 }
 

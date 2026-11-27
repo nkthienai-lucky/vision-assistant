@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use tracing::Level;
 use vision_assistant::adapters::inbound::http::routes::{AppState, router_with_state};
 use vision_assistant::adapters::outgoing::gpu::NvidiaSmiProbe;
 use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
 use vision_assistant::adapters::outgoing::provider::ollama::OllamaProvider;
+use vision_assistant::adapters::outgoing::telemetry::init_logging;
 use vision_assistant::application::gpu_scheduler::{GpuProbe, GpuScheduler, StaticProbe};
 use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
 use vision_assistant::application::pipeline::preprocess::Limits;
@@ -25,8 +25,7 @@ impl TraceSink for TracingSink {
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
-    let log_level = config.log_level.parse::<Level>().unwrap_or(Level::INFO);
-    tracing_subscriber::fmt().with_max_level(log_level).init();
+    init_logging(&config.log_level).expect("failed to install the log subscriber");
 
     let ocr_model = std::env::var("OCR_MODEL").unwrap_or_else(|_| DEFAULT_OCR_MODEL.to_owned());
     let vlm_model = std::env::var("VLM_MODEL").unwrap_or_else(|_| DEFAULT_VLM_MODEL.to_owned());

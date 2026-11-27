@@ -51,24 +51,19 @@ impl MockProvider {
 }
 
 impl VisionProvider for MockProvider {
-    fn analyze(
-        &self,
-        request: AnalyzeRequest,
-    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send {
-        async move {
-            self.requests
-                .lock()
-                .map_err(|error| ProviderError::Internal(error.to_string()))?
-                .push(request);
+    async fn analyze(&self, request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError> {
+        self.requests
+            .lock()
+            .map_err(|error| ProviderError::Internal(error.to_string()))?
+            .push(request);
 
-            Ok(ProviderOutput {
-                text: "mock result".to_owned(),
-                structured: None,
-                usage: Some(Usage::default()),
-                model_id: MOCK_MODEL_ID.to_owned(),
-                latency_ms: 0,
-            })
-        }
+        Ok(ProviderOutput {
+            text: "mock result".to_owned(),
+            structured: None,
+            usage: Some(Usage::default()),
+            model_id: MOCK_MODEL_ID.to_owned(),
+            latency_ms: 0,
+        })
     }
 
     fn capabilities(&self) -> Capabilities {

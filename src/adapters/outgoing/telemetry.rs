@@ -1,8 +1,22 @@
 use serde_json::{Map, Value};
+use tracing::Level;
 
 use crate::domain::policy::{
     is_allowed_metadata_key, is_numeric_metadata_key, safe_metadata_string,
 };
+
+/// Install the process-wide JSON log subscriber. Unknown or invalid levels fall
+/// back to `info`; installing twice returns an error instead of panicking.
+pub fn init_logging(log_level: &str) -> Result<(), String> {
+    let level = log_level.parse::<Level>().unwrap_or(Level::INFO);
+    tracing_subscriber::fmt()
+        .json()
+        .with_max_level(level)
+        .with_current_span(false)
+        .with_span_list(false)
+        .try_init()
+        .map_err(|error| error.to_string())
+}
 
 fn redact_field(key: &str, value: &Value) -> Option<Value> {
     if !is_allowed_metadata_key(key) {

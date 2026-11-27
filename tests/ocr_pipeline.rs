@@ -30,7 +30,7 @@ async fn mock_server_with_response(body: &str) -> MockServer {
             .body_includes(r#""temperature":0"#);
         then.status(200)
             .header("content-type", "application/json")
-            .body(body.to_owned());
+            .body(body);
     });
     server
 }

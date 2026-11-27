@@ -4,7 +4,6 @@
 //! the response back to a `ProviderOutput`. Policy and validation stay in the
 //! domain/application layers.
 
-use std::future::Future;
 use std::time::Instant;
 
 use base64::Engine as _;
@@ -200,65 +199,56 @@ fn build_request<'a>(
 }
 
 impl VisionProvider for OllamaProvider {
-    fn analyze(
-        &self,
-        request: AnalyzeRequest,
-    ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send {
-        async move {
-            let started = Instant::now();
-            let body = build_request(&self.model, &request, &self.config)?;
+    async fn analyze(&self, request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError> {
+        let started = Instant::now();
+        let body = build_request(&self.model, &request, &self.config)?;
 
-            let response = self
-                .client
-                .post(self.endpoint()?)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
+        let response = self
+            .client
+            .post(self.endpoint()?)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
 
-            let status = response.status();
-            let text = response
-                .text()
-                .await
-                .map_err(|error| ProviderError::Request(error.to_string()))?;
-            if !status.is_success() {
-                return Err(status_error(status, &text));
-            }
-
-            let parsed: ChatResponse = serde_json::from_str(&text).map_err(|error| {
-                ProviderError::InvalidResponse(format!("invalid JSON: {error}"))
-            })?;
-
-            let structured = if body.format.is_some() {
-                let value: Value =
-                    serde_json::from_str(&parsed.message.content).map_err(|error| {
-                        ProviderError::InvalidResponse(format!(
-                            "invalid structured output: {error}"
-                        ))
-                    })?;
-                Some(value)
-            } else {
-                None
-            };
-
-            let latency_ms = if parsed.total_duration > 0 {
-                parsed.total_duration / 1_000_000
-            } else {
-                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
-            };
-
-            Ok(ProviderOutput {
-                text: parsed.message.content,
-                structured,
-                usage: Some(Usage {
-                    prompt_tokens: parsed.prompt_eval_count,
-                    completion_tokens: parsed.eval_count,
-                    total_tokens: parsed.prompt_eval_count.saturating_add(parsed.eval_count),
-                }),
-                model_id: self.model.clone(),
-                latency_ms,
-            })
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| ProviderError::Request(error.to_string()))?;
+        if !status.is_success() {
+            return Err(status_error(status, &text));
         }
+
+        let parsed: ChatResponse = serde_json::from_str(&text)
+            .map_err(|error| ProviderError::InvalidResponse(format!("invalid JSON: {error}")))?;
+
+        let structured = if body.format.is_some() {
+            let value: Value = serde_json::from_str(&parsed.message.content).map_err(|error| {
+                ProviderError::InvalidResponse(format!("invalid structured output: {error}"))
+            })?;
+            Some(value)
+        } else {
+            None
+        };
+
+        let latency_ms = if parsed.total_duration > 0 {
+            parsed.total_duration / 1_000_000
+        } else {
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        };
+
+        Ok(ProviderOutput {
+            text: parsed.message.content,
+            structured,
+            usage: Some(Usage {
+                prompt_tokens: parsed.prompt_eval_count,
+                completion_tokens: parsed.eval_count,
+                total_tokens: parsed.prompt_eval_count.saturating_add(parsed.eval_count),
+            }),
+            model_id: self.model.clone(),
+            latency_ms,
+        })
     }
 
     fn capabilities(&self) -> Capabilities {

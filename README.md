@@ -1,0 +1,222 @@
+# Vision Assistant — VLM trích xuất hoá đơn tiếng Việt
+
+Single-user portfolio project: nhận ảnh/PDF hoá đơn, trích xuất JSON có schema,
+kiểm chứng bằng luật deterministic, và so sánh chất lượng giữa các provider.
+
+- **Control plane:** Rust + Axum (private, chạy local hoặc sau Cloudflare Tunnel).
+- **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
+- **Inference:** Ollama / llama-server (local), Modal GPU (demo công khai).
+- **Validation:** JSON Schema v1 + business rules, mọi output có `needs_review`.
+
+## Kiến trúc
+
+```text
+Browser (ui/) ──► Worker (edge/) ──► D1 (job state) ──► Queue (id only)
+                       │                      │
+                       ├─► R2 presigned PUT ──┘
+                       └─► private Axum gateway (Rust) ──► OCR ──► VLM ──► schema v1
+                                                                        │
+                                              Modal GPU (demo mẫu) ◄────┘
+```
+
+Hai control plane không được cùng public: Worker là entrypoint duy nhất, Axum
+nghe loopback và chỉ nhận traffic qua Tunnel hoặc gọi nội bộ.
+
+## Cài đặt
+
+Yêu cầu: Rust stable (edition 2024), Node 22+, Python 3.11+; Ollama cho
+inference local.
+
+```bash
+git clone <repo> vision-assistant
+cd vision-assistant
+
+# Rust gateway
+cargo build
+
+# Edge Worker + UI
+cd edge && npm install && cd ..
+cd ui && npm install && cd ..
+
+# Python eval
+uvx --from pytest --with pydantic pytest -q modal eval
+```
+
+Không có secret nào nằm trong source. Xem `.env.example` cho biến môi trường;
+với Cloudflare dùng `wrangler secret put` (xem `edge/wrangler.jsonc`).
+
+## Chạy local
+
+```bash
+ollama serve
+ollama pull glm-ocr        # OCR tiếng Việt
+ollama pull gemma4:e4b     # VLM cho VQA / semantic extraction
+
+cp .env.example .env       # tuỳ chỉnh PORT, model
+cargo run                  # gateway tại http://localhost:8080
+```
+
+Gọi thử:
+
+```bash
+curl --silent http://localhost:8080/health
+
+curl --silent --request POST http://localhost:8080/v1/analyze \
+  --header 'Content-Type: application/json' \
+  --header 'x-trace-id: demo-1' \
+  --data @request.json      # AnalyzeRequest với image.bytes là mảng byte
+```
+
+Streaming (SSE, event chuẩn `started` → `delta` → `completed`):
+
+```bash
+curl --no-buffer --request POST http://localhost:8080/v1/analyze/stream \
+  --header 'Content-Type: application/json' --data @request.json
+```
+
+Smoke local (cần Ollama đang chạy và 3 ảnh eval):
+
+```bash
+bash scripts/smoke_local.sh
+```
+
+Script chỉ in metadata (model, latency, needs_review, số warning) — không in
+nội dung ảnh, OCR text hay giá trị trích xuất.
+
+## Chạy demo Modal (GPU online)
+
+Demo công khai **chỉ dùng ảnh mẫu không nhạy cảm**; UI hiển thị badge
+“Sample demo — no private uploads”.
+
+```bash
+export MODAL_TOKEN_ID=...          # từ Modal dashboard
+export MODAL_TOKEN_SECRET=...
+export MODAL_VLM_MODEL=<model id>  # bắt buộc, không có default trong code
+export MODAL_DEMO_TOKEN=<bearer>   # token cho endpoint demo
+
+modal deploy modal/modal_app.py
+# hoặc chạy trọn gói: deploy + secret + gọi thử
+bash scripts/smoke_modal.sh
+```
+
+Gateway trỏ tới endpoint đã deploy:
+
+```bash
+export MODAL_BASE_URL=https://<workspace>--vision-assistant-vlm-analyze.modal.run
+export MODAL_VLM_MODEL=<model id>
+```
+
+## Privacy modes
+
+| Mode | Nội dung gửi cloud | Dùng ở đâu |
+|---|---|---|
+| `local_strict` | Không | Tab “Tài liệu riêng tư”; toàn bộ pipeline local |
+| `metadata_only_cloud` | Chỉ metadata (id, hash, latency, model…) | Job state/log ở edge |
+| `cloud_assisted` | Ảnh + prompt khi người dùng chọn | Thử nghiệm có chủ đích |
+| `explicit_consent` | Ảnh + prompt sau khi đồng ý | Demo mẫu qua Modal |
+
+`metadata_only_cloud` không bao giờ gửi image bytes, base64, OCR text, prompt
+chứa OCR text, giá trị field, bbox, raw model output, tên file hay signed URL.
+Không có fallback cloud ngầm: thiếu VRAM → `503 gpu_preflight`, hết slot →
+`503 gpu_saturated`, đều có `retry_after`.
+
+Worker chặn ở tầng API: upload chỉ mở cho `cloud_assisted`/`explicit_consent`;
+job `local_strict` kèm `artifact_uri` bị trả `403`.
+
+## Schema v1
+
+| Trường | Bắt buộc | Ghi chú |
+|---|---|---|
+| `document_type` | ✓ | `invoice_vn` hoặc `receipt_vn` |
+| `supplier_name` | ✓ | Không đoán khi mờ |
+| `issue_date` | ✓ | Chuẩn hoá `dd/mm/yyyy` |
+| `total_amount` | ✓ | Số, so sánh số học chứ không so chuỗi |
+| `currency` | ✓ | ISO 4217 (`VND`) |
+| `tax_id`, `invoice_no` | invoice | Chỉ có ở `invoice_vn` |
+| `subtotal`, `vat_rate`, `vat_amount`, `line_items`, `buyer_name` | — | Mở rộng |
+
+Thiếu field ⇒ `null`, không suy diễn. Output của model chỉ là candidate; JSON
+Schema + luật nghiệp vụ quyết định `needs_review`. File schema:
+`schemas/invoice_v1.json`, `schemas/receipt_v1.json`.
+
+## Edge API
+
+| Endpoint | Việc |
+|---|---|
+| `POST /v1/uploads` | Trả presigned PUT (TTL ≤ 15 phút, ký `Content-Type`, key do server sinh `tenant/owner/<job>/upload`) |
+| `POST /v1/jobs` | Tạo job, idempotent theo `Idempotency-Key`, queue message chỉ có id |
+| `GET /v1/jobs/:id` | Trạng thái + version (CAS) |
+| `GET /v1/providers` | Danh sách provider cho phép; `demo_provider: modal` |
+| `GET /v1/health` | Public health check |
+
+```bash
+cd edge
+npx wrangler d1 migrations apply vision-assistant-db --local   # hoặc --remote
+npx wrangler secret put EDGE_API_TOKEN
+npm test
+```
+
+Chuyển trạng thái job dùng compare-and-set trên `version`, nên delivery lặp từ
+Queue không ghi đè trạng thái mới hơn.
+
+## Đánh giá (evaluation)
+
+```bash
+python eval/run_eval.py --provider mock \
+  --manifest eval/manifest.json --output eval/results/mock.json
+```
+
+**Chưa có kết quả chất lượng.** `eval/manifest.json` có 20 entry (8 clean,
+4 phone/skew, 4 small-text/table, 4 public sample) nhưng tất cả đang ở trạng
+thái `needs_asset` với ground truth `null`, nên runner thoát mã 2 và báo
+`skipped_missing_assets`. Đây là câu trả lời trung thực: chưa có gì để tuyên bố.
+Quy trình điền asset và nhãn nằm trong `eval/fixtures/README.md`.
+
+Metrics: `score_extraction` (đúng/sai từng field, so sánh số cho tiền),
+`cer` (character error rate, NFC), `diacritic_error_rate` (chỉ tính dấu tiếng
+Việt — bắt lỗi mất dấu kiểu “hoa don” cho “hóa đơn”).
+
+Mock provider trả kết quả rỗng: nó kiểm tra đường ống, không phải baseline chất
+lượng.
+
+## Kiểm chứng toàn bộ
+
+```bash
+bash scripts/validate_all.sh
+```
+
+Chạy `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all`,
+`pytest -q modal eval`, edge tests + dry-run bundle, UI tests + build. Bước
+nào không chạy được sẽ in `SKIPPED` kèm lý do và không được tính là pass.
+
+## VLM khác gì LLM + OCR?
+
+LLM + OCR là hai bước rời: OCR đọc ký tự, LLM ghép text thành JSON. Nó rất tốt
+khi ảnh phẳng, chữ rõ, và tệ khi layout phức tạp, chữ nghiêng, bảng trộn cột —
+vì OCR đã mất cấu trúc trước khi LLM nhìn thấy.
+
+VLM nhìn ảnh trực tiếp, nên giữ được quan hệ không gian: ô “Tổng cộng” nằm cạnh
+con số nào, dấu chấm phân cách nghìn nằm ở đâu. Đổi lại VLM dễ “đọc” ra con số
+hợp lý nhưng sai ký tự, và tốn VRAM hơn nhiều.
+
+Vì vậy pipeline ở đây không chọn phe: **OCR trước** để lấy text/box deterministic,
+**VLM sau** để escalate khi layout hoặc ngữ nghĩa mơ hồ, và **validator** quyết
+định cuối cùng. Câu hỏi chất lượng trả lời bằng số đo (CER, field accuracy), không
+bằng cảm nhận — hiện bộ đo đã sẵn sàng, dữ liệu nhãn thì chưa.
+
+## Hạn chế đã biết
+
+- **Chưa có smoke dataset thật:** không có kết quả chất lượng nào được tuyên bố.
+- **Chữ nhỏ / bảng nhiều cột:** DPI phải ≥ 200; dưới ngưỡng đó dấu tiếng Việt
+  mất trước khi model thấy.
+- **Đếm và suy luận số học:** VLM đếm kém; không dùng cho bài toán đếm.
+- **VRAM:** RTX 5060 8GB, một request GPU tại một thời điểm; model 6–7GB không
+  coexist với model khác. Admission fail-closed.
+- **Modal cold start:** vài chục giây cho lần gọi đầu; timeout 600s.
+- **Dấu tiếng Việt:** rủi ro cao nhất ở tiền và ngày; `diacritic_error_rate`
+  tồn tại để đo đúng lỗi này.
+- **Không token streaming:** SSE hiện phát một `delta` chứa toàn bộ câu trả lời.
+- **Edge chưa deploy:** Worker có test + dry-run bundle, nhưng Static Assets
+  chưa được nối vào `wrangler.jsonc` (build UI trước khi thêm binding `ASSETS`).
+- **Queue consumer chưa có:** message mang id, consumer sẽ gọi gateway qua Tunnel.
+- **Clippy có thể bị skip** nếu toolchain chưa cài component.
