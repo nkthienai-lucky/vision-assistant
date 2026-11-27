@@ -41,6 +41,14 @@ impl<O: OcrRecognizer + 'static, V: VisionProvider + 'static> AppState<O, V> {
             scheduler: Arc::new(scheduler),
         }
     }
+
+    pub(super) fn pipeline(&self) -> Arc<ExtractionPipeline<O, V>> {
+        Arc::clone(&self.pipeline)
+    }
+
+    pub(super) fn scheduler(&self) -> Arc<GpuScheduler> {
+        Arc::clone(&self.scheduler)
+    }
 }
 
 struct NoopTrace;
@@ -70,6 +78,10 @@ where
     Router::new()
         .route("/health", get(health))
         .route("/v1/analyze", post(analyze::<O, V>))
+        .route(
+            "/v1/analyze/stream",
+            post(super::sse::analyze_stream::<O, V>),
+        )
         .with_state(state)
 }
 

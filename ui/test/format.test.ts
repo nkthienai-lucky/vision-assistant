@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { formatAmount, formatDate, reviewBadge } from "../src/format";
+
+describe("formatAmount", () => {
+  it("formats VND amount", () => {
+    expect(formatAmount(1250000, "VND")).toBe("1.250.000 VND");
+  });
+
+  it("rounds VND to the nearest dong", () => {
+    expect(formatAmount(1250000.6, "VND")).toBe("1.250.001 VND");
+  });
+
+  it("keeps non-VND fractions", () => {
+    expect(formatAmount(1234.5, "USD")).toBe("1,234.5 USD");
+  });
+
+  it("renders a dash for missing amounts", () => {
+    expect(formatAmount(null, "VND")).toBe("—");
+    expect(formatAmount(undefined, "VND")).toBe("—");
+    expect(formatAmount(Number.NaN, "VND")).toBe("—");
+  });
+});
+
+describe("formatDate", () => {
+  it("formats an ISO date as day-first", () => {
+    expect(formatDate("2026-11-26")).toBe("26/11/2026");
+  });
+
+  it("formats an ISO timestamp as day-first", () => {
+    expect(formatDate("2026-11-26T10:30:00Z")).toBe("26/11/2026");
+  });
+
+  it("passes through an already normalized date", () => {
+    expect(formatDate("26/11/2026")).toBe("26/11/2026");
+  });
+
+  it("renders a dash for missing or invalid dates", () => {
+    expect(formatDate(null)).toBe("—");
+    expect(formatDate("not-a-date")).toBe("—");
+  });
+});
+
+describe("reviewBadge", () => {
+  it("marks needs-review results", () => {
+    expect(reviewBadge(true, ["total_amount missing"])).toEqual({
+      label: "Cần kiểm tra",
+      tone: "warn",
+    });
+  });
+
+  it("marks clean results", () => {
+    expect(reviewBadge(false, [])).toEqual({ label: "Đã kiểm tra", tone: "ok" });
+  });
+});
