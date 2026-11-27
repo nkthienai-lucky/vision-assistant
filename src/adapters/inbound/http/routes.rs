@@ -18,6 +18,9 @@ use crate::application::pipeline::preprocess::Limits;
 use crate::domain::model::{AnalyzeRequest, AnalyzeResponse, ProviderKind};
 use crate::domain::ports::{OcrRecognizer, VisionProvider};
 
+/// Worst-case JSON encoding of the 25 MiB image contract (4 bytes per byte).
+pub const MAX_REQUEST_BODY_BYTES: usize = 128 * 1024 * 1024;
+
 /// Dependencies shared by HTTP handlers. Adapters build this state at startup;
 /// handlers only call the application pipeline through it.
 pub struct AppState<O, V> {
@@ -83,6 +86,10 @@ where
             post(super::sse::analyze_stream::<O, V>),
         )
         .layer(axum::middleware::from_fn(super::trace::trace_layer))
+        // The contract sends image bytes as a JSON number array, so a 25 MiB
+        // image can be ~100 MiB on the wire. Preflight still enforces the
+        // decoded byte and pixel caps; this limit only stops unbounded bodies.
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
 

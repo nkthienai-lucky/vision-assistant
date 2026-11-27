@@ -19,6 +19,37 @@ export type PrivacyMode =
   | "cloud_assisted"
   | "explicit_consent";
 
+/** Join a configured base with an absolute path without doubling separators. */
+export function joinUrl(baseUrl: string, path: string): string {
+  const base = baseUrl.trim().replace(/\/+$/, "");
+  return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+/** Only consented modes may send bytes to the edge's R2 upload endpoint. */
+export function edgeContentAllowed(mode: PrivacyMode): boolean {
+  return mode === "cloud_assisted" || mode === "explicit_consent";
+}
+
+export interface PrivateAnalyzeInput {
+  bytes: number[];
+  mime: string;
+  prompt: string;
+  schemaId?: string;
+  requestId: string;
+}
+
+/** The private tab talks to the local gateway only; it never leaves the machine. */
+export function buildPrivateAnalyzeRequest(input: PrivateAnalyzeInput): Record<string, unknown> {
+  return {
+    request_id: input.requestId,
+    task: "document_extraction",
+    privacy_mode: "local_strict",
+    image: { bytes: input.bytes, mime: input.mime },
+    prompt: input.prompt,
+    schema_id: input.schemaId,
+  };
+}
+
 export function isSampleImageId(id: string): boolean {
   return SAMPLE_IMAGES.some((sample) => sample.id === id);
 }
@@ -50,6 +81,27 @@ export interface UploadTicket {
   headers: Record<string, string>;
 }
 
+export class GatewayClient {
+  constructor(private readonly baseUrl: string) {}
+
+  /** Runs a private document locally and returns the gateway's response. */
+  async analyze(
+    input: PrivateAnalyzeInput,
+  ): Promise<{ model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null }> {
+    const response = await fetch(joinUrl(this.baseUrl, "/v1/analyze"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(buildPrivateAnalyzeRequest(input)),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const code = typeof payload?.error === "string" ? payload.error : "request_failed";
+      throw new Error(code);
+    }
+    return payload;
+  }
+}
+
 export class EdgeClient {
   constructor(
     private readonly baseUrl: string,
@@ -60,7 +112,11 @@ export class EdgeClient {
     return { authorization: `Bearer ${this.token}`, ...extra };
   }
 
-  async providers(): Promise<{ providers: string[]; demo_provider: string }> {
+  async providers(): Promise<{
+    providers: string[];
+    demo_provider: string;
+    demo_ready: boolean;
+  }> {
     return this.request("/v1/providers");
   }
 
@@ -69,8 +125,8 @@ export class EdgeClient {
     contentType: string,
     sizeBytes: number,
   ): Promise<UploadTicket> {
-    if (!privateUploadAllowed(privacyMode)) {
-      throw new Error("Chế độ riêng tư này không cho phép tải lên.");
+    if (!edgeContentAllowed(privacyMode)) {
+      throw new Error("Chế độ local không được tải lên cloud; hãy gửi thẳng tới gateway.");
     }
     return this.request("/v1/uploads", {
       method: "POST",
@@ -110,7 +166,7 @@ export class EdgeClient {
   }
 
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const response = await fetch(`${this.baseUrl}${path}`, {
+    const response = await fetch(joinUrl(this.baseUrl, path), {
       ...init,
       headers: this.headers((init.headers as Record<string, string>) ?? {}),
     });

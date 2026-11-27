@@ -288,3 +288,12 @@ async fn ollama_gemma4_smoke() {
         .unwrap();
     assert!(!out.text.trim().is_empty());
 }
+
+#[test]
+fn locality_follows_the_configured_endpoint_not_the_provider_kind() {
+    use vision_assistant::domain::ports::VisionProvider;
+
+    assert!(ollama_provider("http://127.0.0.1:11434".to_owned()).endpoint_is_local());
+    assert!(ollama_provider("http://localhost:11434".to_owned()).endpoint_is_local());
+    assert!(!ollama_provider("https://ollama.example.com".to_owned()).endpoint_is_local());
+}

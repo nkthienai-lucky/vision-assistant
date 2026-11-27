@@ -29,7 +29,12 @@ async fn main() {
 
     let ocr_model = std::env::var("OCR_MODEL").unwrap_or_else(|_| DEFAULT_OCR_MODEL.to_owned());
     let vlm_model = std::env::var("VLM_MODEL").unwrap_or_else(|_| DEFAULT_VLM_MODEL.to_owned());
-    let client = reqwest::Client::new();
+    // A hung provider must not hold the single GPU slot forever.
+    let client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .expect("failed to build the HTTP client");
     let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, client.clone());
     let vlm = OllamaProvider::new(config.ollama_base_url, vlm_model, client);
     let pipeline = ExtractionPipeline::new(

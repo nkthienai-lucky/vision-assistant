@@ -137,6 +137,10 @@ impl VisionProvider for ModalProvider {
         })
     }
 
+    fn endpoint_is_local(&self) -> bool {
+        false
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             supports_structured_output: true,

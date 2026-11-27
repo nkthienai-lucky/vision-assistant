@@ -9,6 +9,7 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use axum::Json;
@@ -23,7 +24,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::routes::AppState;
-use crate::application::gpu_scheduler::SchedulerError;
+use crate::application::gpu_scheduler::{GpuScheduler, SchedulerError};
+use crate::application::pipeline::extraction::ExtractionPipeline;
 use crate::application::pipeline::extraction::PipelineError;
 use crate::domain::model::AnalyzeRequest;
 use crate::domain::ports::{OcrRecognizer, VisionProvider};
@@ -183,6 +185,43 @@ fn scheduler_error_class(error: SchedulerError) -> &'static str {
     }
 }
 
+/// Drives one streamed analysis. The GPU slot is released as soon as the
+/// client disconnects, so an abandoned stream cannot starve the single slot.
+async fn run_stream<O, V>(
+    sender: mpsc::Sender<StreamEvent>,
+    request_id: String,
+    request: AnalyzeRequest,
+    scheduler: Arc<GpuScheduler>,
+    pipeline: Arc<ExtractionPipeline<O, V>>,
+) where
+    O: OcrRecognizer + 'static,
+    V: VisionProvider + 'static,
+{
+    if sender.send(StreamEvent::started(request_id)).await.is_err() {
+        return;
+    }
+    let work = scheduler.try_run(move || {
+        let pipeline = pipeline;
+        async move { pipeline.run(request).await }
+    });
+
+    let outcome = tokio::select! {
+        _ = sender.closed() => return,
+        outcome = work => outcome,
+    };
+
+    let events = match outcome {
+        Ok(Ok(response)) => vec![StreamEvent::delta(response.text), StreamEvent::completed()],
+        Ok(Err(error)) => vec![StreamEvent::error(pipeline_error_class(&error))],
+        Err(error) => vec![StreamEvent::error(scheduler_error_class(error))],
+    };
+    for event in events {
+        if sender.send(event).await.is_err() {
+            return;
+        }
+    }
+}
+
 struct EventStream {
     receiver: mpsc::Receiver<StreamEvent>,
 }
@@ -231,30 +270,154 @@ where
     let scheduler = state.scheduler();
     let pipeline = state.pipeline();
 
-    tokio::spawn(async move {
-        if sender.send(StreamEvent::started(request_id)).await.is_err() {
-            return;
-        }
-        let outcome = scheduler
-            .try_run(move || {
-                let pipeline = pipeline;
-                async move { pipeline.run(request).await }
-            })
-            .await;
-
-        let events = match outcome {
-            Ok(Ok(response)) => vec![StreamEvent::delta(response.text), StreamEvent::completed()],
-            Ok(Err(error)) => vec![StreamEvent::error(pipeline_error_class(&error))],
-            Err(error) => vec![StreamEvent::error(scheduler_error_class(error))],
-        };
-        for event in events {
-            if sender.send(event).await.is_err() {
-                return;
-            }
-        }
-    });
+    tokio::spawn(run_stream(sender, request_id, request, scheduler, pipeline));
 
     Sse::new(EventStream { receiver })
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use crate::application::pipeline::preprocess::Limits;
+    use crate::domain::model::{ImageInput, PrivacyMode, ProviderKind, VisionTask};
+    use crate::domain::ports::{Capabilities, ProviderError, ProviderOutput};
+
+    struct SlowVlm;
+
+    impl VisionProvider for SlowVlm {
+        async fn analyze(&self, _request: AnalyzeRequest) -> Result<ProviderOutput, ProviderError> {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            Ok(ProviderOutput {
+                text: "late".to_owned(),
+                structured: None,
+                usage: None,
+                model_id: "slow-v1".to_owned(),
+                latency_ms: 30_000,
+            })
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                supports_structured_output: false,
+                supports_streaming: false,
+                max_image_bytes: 1024,
+            }
+        }
+
+        fn endpoint_is_local(&self) -> bool {
+            true
+        }
+    }
+
+    struct NoopOcr;
+
+    impl OcrRecognizer for NoopOcr {
+        async fn recognize(
+            &self,
+            _image: &[u8],
+        ) -> Result<crate::domain::ports::OcrResult, ProviderError> {
+            Ok(crate::domain::ports::OcrResult {
+                text: "ocr".to_owned(),
+                regions: Vec::new(),
+                model_id: "noop-ocr".to_owned(),
+                latency_ms: 0,
+            })
+        }
+
+        fn endpoint_is_local(&self) -> bool {
+            true
+        }
+    }
+
+    struct NoopTrace;
+
+    impl crate::application::pipeline::extraction::TraceSink for NoopTrace {
+        fn record(&self, _event: &'static str) {}
+    }
+
+    fn request() -> AnalyzeRequest {
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::new(8, 8));
+        let mut bytes = Vec::new();
+        image
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .expect("fixture png");
+        AnalyzeRequest {
+            request_id: "req-cancel".to_owned(),
+            task: VisionTask::Vqa,
+            privacy_mode: PrivacyMode::LocalStrict,
+            image: ImageInput {
+                bytes,
+                mime: "image/png".to_owned(),
+            },
+            prompt: "prompt".to_owned(),
+            schema_id: None,
+            options: Default::default(),
+        }
+    }
+
+    fn slow_pipeline() -> Arc<ExtractionPipeline<NoopOcr, SlowVlm>> {
+        Arc::new(ExtractionPipeline::new(
+            ProviderKind::Mock,
+            NoopOcr,
+            SlowVlm,
+            Limits::default(),
+            Arc::new(NoopTrace),
+        ))
+    }
+
+    #[tokio::test]
+    async fn dropping_the_client_releases_the_gpu_slot() {
+        let scheduler = Arc::new(GpuScheduler::new(1));
+        let (sender, mut receiver) = mpsc::channel::<StreamEvent>(STREAM_BUFFER);
+
+        let worker = tokio::spawn(run_stream(
+            sender,
+            "req-cancel".to_owned(),
+            request(),
+            Arc::clone(&scheduler),
+            slow_pipeline(),
+        ));
+
+        let first = receiver.recv().await.expect("started event");
+        assert!(matches!(first, StreamEvent::Started { .. }));
+
+        // The worker acquires the slot just after emitting `started`.
+        let held = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let probe = scheduler.try_run(|| async {});
+                if matches!(
+                    futures_util::FutureExt::now_or_never(probe),
+                    Some(Err(SchedulerError::Saturated))
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(held.is_ok(), "the running stream never held the GPU slot");
+
+        drop(receiver);
+
+        let released = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let probe = scheduler.try_run(|| async {});
+                if futures_util::FutureExt::now_or_never(probe).is_some_and(|result| result.is_ok())
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(released.is_ok(), "abandoned stream never released its slot");
+        worker.abort();
+    }
 }

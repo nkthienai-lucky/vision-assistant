@@ -7,6 +7,32 @@ from typing import Any
 
 from schemas import AnalyzeOut
 
+# Matches the Rust preflight contract: a public endpoint must not accept an
+# unbounded payload just because the caller is authenticated.
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_IMAGE_PIXELS = 50_000_000
+_PNG = b"\x89PNG\r\n\x1a\n"
+_JPEG = b"\xff\xd8\xff"
+_WEBP = b"RIFF"
+
+
+def validate_image_bytes(data: bytes) -> None:
+    """Reject oversized or non-image payloads before any decoder sees them."""
+    if len(data) > MAX_IMAGE_BYTES:
+        raise ValueError("image_too_large")
+    if data.startswith(_PNG) or data.startswith(_JPEG):
+        return
+    if data.startswith(_WEBP) and data[8:12] == b"WEBP":
+        return
+    raise ValueError("unsupported_image")
+
+
+def resolve_model(requested: str | None, configured: str) -> str:
+    """The deployed model is environment configuration, never a request field."""
+    if requested is not None and requested != configured:
+        raise ValueError("model_not_allowed")
+    return configured
+
 
 @dataclass(frozen=True)
 class InferInput:
@@ -23,7 +49,12 @@ def run_model(request: InferInput) -> tuple[str, dict[str, Any] | None]:
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
     image_bytes = base64.b64decode(request.image_b64, validate=True)
-    image = Image.open(BytesIO(image_bytes)).convert("RGB")
+    validate_image_bytes(image_bytes)
+    image = Image.open(BytesIO(image_bytes))
+    width, height = image.size
+    if width * height > MAX_IMAGE_PIXELS:
+        raise ValueError("image_too_large")
+    image = image.convert("RGB")
     prompt = request.prompt
     if request.schema is not None:
         prompt = (

@@ -178,3 +178,16 @@ fn identity_exif_orientation_adds_no_transform() {
     assert_eq!(result.mime, "image/jpeg");
     assert_eq!(result.bytes, bytes);
 }
+
+#[test]
+fn pdf_input_is_reported_as_an_unwired_path_not_corrupt_bytes() {
+    let error = vision_assistant::application::pipeline::preprocess::validate_and_decode(
+        b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n",
+        "application/pdf",
+        &vision_assistant::application::pipeline::preprocess::Limits::default(),
+    )
+    .expect_err("PDF is not wired into the image pipeline");
+
+    let message = format!("{error}");
+    assert!(message.contains("PDF"), "{message}");
+}

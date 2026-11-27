@@ -252,3 +252,61 @@ fn provider_output_metadata_rejects_path_like_model_id() {
     assert_eq!(metadata["latency_ms"], json!(42));
     assert_only_allowed_keys(&metadata, ALLOWED_METADATA_KEYS);
 }
+
+/// A VLM double that reports a remote endpoint while a local provider kind is
+/// configured. Locality must come from the endpoint, not the enum.
+struct RemoteEndpointProvider {
+    inner: vision_assistant::adapters::outgoing::provider::mock::MockProvider,
+}
+
+impl vision_assistant::domain::ports::VisionProvider for RemoteEndpointProvider {
+    async fn analyze(
+        &self,
+        request: AnalyzeRequest,
+    ) -> Result<ProviderOutput, vision_assistant::domain::ports::ProviderError> {
+        self.inner.analyze(request).await
+    }
+
+    fn capabilities(&self) -> vision_assistant::domain::ports::Capabilities {
+        self.inner.capabilities()
+    }
+
+    fn endpoint_is_local(&self) -> bool {
+        false
+    }
+}
+
+#[tokio::test]
+async fn local_strict_rejects_a_local_provider_kind_pointed_at_a_remote_endpoint() {
+    use std::sync::Arc;
+    use vision_assistant::adapters::outgoing::provider::mock::{MockOcr, MockProvider};
+    use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
+    use vision_assistant::application::pipeline::preprocess::Limits;
+    use vision_assistant::domain::model::ProviderKind;
+
+    struct Noop;
+    impl TraceSink for Noop {
+        fn record(&self, _event: &'static str) {}
+    }
+
+    let pipeline = ExtractionPipeline::new(
+        ProviderKind::Ollama,
+        MockOcr,
+        RemoteEndpointProvider {
+            inner: MockProvider::new(),
+        },
+        Limits::default(),
+        Arc::new(Noop),
+    );
+
+    let mut request = support::fixtures::small_image_question_request();
+    request.privacy_mode = PrivacyMode::LocalStrict;
+    let error = pipeline.run(request).await.expect_err("must be denied");
+    let message = format!("{error}");
+    assert!(message.contains("Ollama"), "{message}");
+    assert!(!message.contains("mock result"), "answer leaked: {message}");
+    assert!(
+        !message.contains("What is in this image?"),
+        "prompt leaked: {message}"
+    );
+}

@@ -174,6 +174,10 @@ impl VisionProvider for RecordingVlm {
         }
     }
 
+    fn endpoint_is_local(&self) -> bool {
+        true
+    }
+
     fn capabilities(&self) -> vision_assistant::domain::ports::Capabilities {
         vision_assistant::domain::ports::Capabilities {
             supports_structured_output: true,
@@ -387,4 +391,106 @@ async fn remote_ocr_endpoint_denies_content_without_consent() {
                 .is_empty()
         );
     }
+}
+
+fn extraction_output(structured: serde_json::Value) -> ProviderOutput {
+    ProviderOutput {
+        text: "extracted".to_owned(),
+        structured: Some(structured),
+        usage: Some(Usage::default()),
+        model_id: "fake-vlm".to_owned(),
+        latency_ms: 2,
+    }
+}
+
+fn invoice_pipeline(
+    ocr_text: &str,
+    structured: serde_json::Value,
+) -> ExtractionPipeline<RecordingOcr, RecordingVlm> {
+    pipeline_with(
+        ProviderKind::Mock,
+        true,
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        ocr_text,
+        extraction_output(structured),
+    )
+}
+
+fn schema_request() -> AnalyzeRequest {
+    let mut request = document_request();
+    request.schema_id = Some("invoice_v1".to_owned());
+    request
+}
+
+#[tokio::test]
+async fn hallucinated_total_is_flagged_even_when_schema_valid() {
+    let pipeline = invoice_pipeline(
+        "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1.250.000 VND",
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "tax_id": "0123456789",
+            "issue_date": "26/11/2026",
+            "total_amount": 99_999_999,
+            "currency": "VND"
+        }),
+    );
+
+    let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(response.needs_review);
+    let warnings = response.warnings.join(" | ");
+    assert!(warnings.contains("total_amount"), "{warnings}");
+    assert!(
+        !warnings.contains("99999999"),
+        "warning leaked a value: {warnings}"
+    );
+}
+
+#[tokio::test]
+async fn corroborated_critical_fields_are_not_flagged() {
+    let pipeline = invoice_pipeline(
+        "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1.250.000 VND",
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "tax_id": "0123456789",
+            "issue_date": "26/11/2026",
+            "total_amount": "1.250.000",
+            "currency": "VND"
+        }),
+    );
+
+    let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(!response.needs_review, "{:?}", response.warnings);
+}
+
+#[tokio::test]
+async fn uncorroborated_supplier_name_is_flagged() {
+    let pipeline = invoice_pipeline(
+        "HÓA ĐƠN\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1.250.000 VND",
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty Hoàn Toàn Bịa",
+            "tax_id": "0123456789",
+            "issue_date": "26/11/2026",
+            "total_amount": "1.250.000",
+            "currency": "VND"
+        }),
+    );
+
+    let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(response.needs_review);
+    assert!(
+        response
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("supplier_name")),
+        "{:?}",
+        response.warnings
+    );
 }

@@ -463,3 +463,11 @@ async fn probe_errors_only_when_both_endpoints_fail() {
         "{error:?}"
     );
 }
+
+#[test]
+fn locality_follows_the_configured_endpoint_for_llama_cpp() {
+    use vision_assistant::domain::ports::VisionProvider;
+
+    assert!(llama_provider("http://127.0.0.1:8081".to_owned()).endpoint_is_local());
+    assert!(!llama_provider("https://llama.example.com".to_owned()).endpoint_is_local());
+}

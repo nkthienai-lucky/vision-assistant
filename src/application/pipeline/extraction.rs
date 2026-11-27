@@ -13,7 +13,7 @@ use crate::domain::policy::PolicyGate;
 use crate::domain::ports::{
     OcrRecognizer, OcrResult, ProviderError, ProviderOutput, VisionProvider,
 };
-use crate::domain::validator::{ValidationError, validate_document};
+use crate::domain::validator::{ExtractedDocument, ValidationError, validate_document};
 
 pub const PIPELINE_VERSION: &str = "v1";
 
@@ -64,7 +64,9 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
     }
 
     pub async fn run(&self, request: AnalyzeRequest) -> Result<AnalyzeResponse, PipelineError> {
-        let remote_provider = is_remote(&self.provider);
+        // An enum value is a deployment label, not a network fact: the endpoint
+        // decides whether content would leave the machine.
+        let remote_provider = is_remote(&self.provider) || !self.vlm.endpoint_is_local();
         let remote_ocr = !self.ocr.endpoint_is_local();
         if (remote_provider || remote_ocr)
             && !PolicyGate::new().cloud_content_allowed(request.privacy_mode.clone())
@@ -104,20 +106,21 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             Some(value) => value,
             None => serde_json::from_str(&output.text).unwrap_or(Value::Null),
         };
-        let (structured, warnings, needs_review) = match request.schema_id.as_deref() {
-            Some(schema_id) => {
-                let report = validate_document(&value, schema_id)?;
-                let structured = match report.normalized {
-                    Some(document) => Some(
-                        serde_json::to_value(document)
-                            .map_err(|error| PipelineError::Internal(error.to_string()))?,
-                    ),
-                    None => Some(value),
-                };
-                (structured, report.warnings, report.needs_review)
+        let mut structured = Some(value.clone());
+        let mut warnings = Vec::new();
+        let mut needs_review = false;
+        if let Some(schema_id) = request.schema_id.as_deref() {
+            let report = validate_document(&value, schema_id)?;
+            warnings = report.warnings;
+            needs_review = report.needs_review;
+            if let Some(document) = &report.normalized {
+                corroborate_critical_fields(&ocr.text, document, &mut warnings, &mut needs_review);
+                structured = Some(
+                    serde_json::to_value(document)
+                        .map_err(|error| PipelineError::Internal(error.to_string()))?,
+                );
             }
-            None => (Some(value), Vec::new(), false),
-        };
+        }
 
         Ok(AnalyzeResponse {
             request_id: request.request_id,
@@ -134,4 +137,85 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
 
 fn is_remote(provider: &ProviderKind) -> bool {
     matches!(provider, ProviderKind::Modal | ProviderKind::WorkersAi)
+}
+
+/// A schema says a value is well-formed, not that the document contains it.
+/// Critical fields are only trusted when the OCR text can corroborate them;
+/// otherwise the result needs review rather than an "already checked" badge.
+///
+/// Warnings name the field only — never the value, the OCR text or the prompt.
+fn corroborate_critical_fields(
+    ocr_text: &str,
+    document: &ExtractedDocument,
+    warnings: &mut Vec<String>,
+    needs_review: &mut bool,
+) {
+    let haystack = ocr_text.to_lowercase();
+    let haystack_digits = digits_only(ocr_text);
+    let mut flag = |field: &str| {
+        warnings.push(format!("{field} not corroborated by OCR text"));
+        *needs_review = true;
+    };
+
+    if let Some(total) = document.total_amount {
+        let whole = format!("{total:.0}");
+        let grouped = group_thousands(&whole);
+        if !haystack_digits.contains(&whole) && !haystack.contains(&grouped) {
+            flag("total_amount");
+        }
+    }
+    if let Some(tax_id) = &document.tax_id
+        && !haystack_digits.contains(tax_id.as_str())
+    {
+        flag("tax_id");
+    }
+    if let Some(date) = &document.issue_date
+        && !date_forms(date).iter().any(|form| haystack.contains(form))
+    {
+        flag("issue_date");
+    }
+    if let Some(currency) = &document.currency
+        && !haystack.contains(&currency.to_lowercase())
+    {
+        flag("currency");
+    }
+    if let Some(name) = &document.supplier_name {
+        let target = collapse_whitespace(name).to_lowercase();
+        if !collapse_whitespace(&haystack).contains(&target) {
+            flag("supplier_name");
+        }
+    }
+}
+
+fn digits_only(text: &str) -> String {
+    text.chars().filter(char::is_ascii_digit).collect()
+}
+
+fn group_thousands(digits: &str) -> String {
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push('.');
+        }
+        grouped.push(character);
+    }
+    grouped
+}
+
+fn date_forms(iso_date: &str) -> Vec<String> {
+    let parts: Vec<&str> = iso_date.split('-').collect();
+    match parts.as_slice() {
+        [year, month, day] => vec![
+            iso_date.to_owned(),
+            format!("{day}/{month}/{year}"),
+            format!("{day}-{month}-{year}"),
+            format!("{day}.{month}.{year}"),
+            format!("{day}/{month}/{year}"),
+        ],
+        _ => vec![iso_date.to_owned()],
+    }
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

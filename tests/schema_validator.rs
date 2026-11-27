@@ -224,3 +224,41 @@ fn clean_invoice_has_no_warnings() {
     assert_eq!(doc.buyer_name.as_deref(), Some("Người mua"));
     assert_eq!(doc.line_items.unwrap().len(), 1);
 }
+
+#[test]
+fn amount_parser_keeps_decimal_fractions() {
+    for (raw, expected) in [
+        ("12.50", 12.5_f64),
+        ("12,50", 12.5),
+        ("1250.5", 1250.5),
+        ("1,234.56", 1234.56),
+    ] {
+        let mut value = valid_invoice();
+        value["currency"] = serde_json::json!("USD");
+        value["total_amount"] = serde_json::json!(raw);
+        value["subtotal"] = serde_json::Value::Null;
+        value["vat_amount"] = serde_json::Value::Null;
+        let report = validate_document(&value, "invoice_v1").unwrap();
+        let document = report.normalized.expect("normalized document");
+        assert_eq!(document.total_amount, Some(expected), "raw amount {raw}");
+    }
+}
+
+#[test]
+fn amount_parser_still_reads_vietnamese_grouping() {
+    for (raw, expected) in [
+        ("1.250.000", 1_250_000_f64),
+        ("1.250.000đ", 1_250_000.0),
+        ("1.250.000 VND", 1_250_000.0),
+        ("1,250,000", 1_250_000.0),
+        ("1.250", 1_250.0),
+    ] {
+        let mut value = valid_invoice();
+        value["total_amount"] = serde_json::json!(raw);
+        value["subtotal"] = serde_json::Value::Null;
+        value["vat_amount"] = serde_json::Value::Null;
+        let report = validate_document(&value, "invoice_v1").unwrap();
+        let document = report.normalized.expect("normalized document");
+        assert_eq!(document.total_amount, Some(expected), "raw amount {raw}");
+    }
+}

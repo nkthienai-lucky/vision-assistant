@@ -251,6 +251,10 @@ impl VisionProvider for OllamaProvider {
         })
     }
 
+    fn endpoint_is_local(&self) -> bool {
+        crate::domain::policy::is_local_endpoint(&self.base_url)
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             supports_structured_output: true,

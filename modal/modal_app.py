@@ -1,3 +1,4 @@
+import binascii
 import os
 import secrets
 
@@ -5,7 +6,7 @@ import modal
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from inference import InferInput, infer
+from inference import InferInput, infer, resolve_model
 from schemas import AnalyzeOut, AnalyzeRequest
 
 image = modal.Image.debian_slim(python_version="3.12").pip_install_from_requirements(
@@ -46,13 +47,26 @@ def analyze(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    model = request.model or configured_model
-    return infer(
-        InferInput(
-            image_b64=request.image_base64,
-            prompt=request.prompt,
-            model=model,
-            task=request.task,
-            schema=request.schema_,
+    try:
+        model = resolve_model(request.model, configured_model)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="model_not_allowed",
+        ) from None
+    try:
+        return infer(
+            InferInput(
+                image_b64=request.image_base64,
+                prompt=request.prompt,
+                model=model,
+                task=request.task,
+                schema=request.schema_,
+            )
         )
-    )
+    except (ValueError, binascii.Error) as error:
+        # Reject before the GPU does any work; the message is a stable code.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from None

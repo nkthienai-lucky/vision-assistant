@@ -1,32 +1,37 @@
 import { useMemo, useState } from "react";
 import {
   EdgeClient,
+  GatewayClient,
   SAMPLE_IMAGES,
   demoJobAllowed,
-  privateUploadAllowed,
   type JobStatus,
-  type PrivacyMode,
 } from "./api";
+import { formatAmount, formatDate, reviewBadge } from "./format";
 
 type Tab = "demo" | "private";
 
-const PRIVATE_MODES: Array<{ value: PrivacyMode; label: string }> = [
-  { value: "local_strict", label: "Local strict — không gọi cloud" },
-  { value: "metadata_only_cloud", label: "Metadata only — không gửi nội dung" },
-];
+interface LocalResult {
+  model: string;
+  latency_ms: number;
+  needs_review: boolean;
+  warnings: string[];
+  structured: Record<string, unknown> | null;
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("demo");
-  const [baseUrl, setBaseUrl] = useState("/");
+  const [edgeUrl, setEdgeUrl] = useState("/");
   const [token, setToken] = useState("");
+  const [gatewayUrl, setGatewayUrl] = useState("http://127.0.0.1:8080");
   const [sampleId, setSampleId] = useState(SAMPLE_IMAGES[0].id);
-  const [privacyMode, setPrivacyMode] = useState<PrivacyMode>("local_strict");
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<JobStatus | null>(null);
+  const [result, setResult] = useState<LocalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const client = useMemo(() => new EdgeClient(baseUrl, token), [baseUrl, token]);
+  const edge = useMemo(() => new EdgeClient(edgeUrl, token), [edgeUrl, token]);
+  const gateway = useMemo(() => new GatewayClient(gatewayUrl), [gatewayUrl]);
 
   async function runDemo() {
     setError(null);
@@ -35,7 +40,7 @@ export default function App() {
       if (!demoJobAllowed("explicit_consent", sampleId)) {
         throw new Error("Chỉ ảnh mẫu trong danh sách mới được chạy demo.");
       }
-      const created = await client.createJob("explicit_consent", {
+      const created = await edge.createJob("explicit_consent", {
         demo: true,
         idempotencyKey: crypto.randomUUID(),
       });
@@ -49,28 +54,27 @@ export default function App() {
 
   async function runPrivate() {
     setError(null);
+    setResult(null);
     setBusy(true);
     try {
-      if (!privateUploadAllowed(privacyMode)) {
-        throw new Error("Tab riêng tư chỉ cho phép chế độ local.");
-      }
       if (!file) {
         throw new Error("Chưa chọn tệp.");
       }
-      const ticket = await client.createUpload(privacyMode, file.type, file.size);
-      const upload = await fetch(ticket.upload_url, {
-        method: "PUT",
-        headers: ticket.headers,
-        body: file,
+      const buffer = await file.arrayBuffer();
+      const response = await gateway.analyze({
+        bytes: Array.from(new Uint8Array(buffer)),
+        mime: file.type,
+        prompt: "Extract the invoice or receipt fields as JSON.",
+        schemaId: file.type === "application/pdf" ? undefined : "invoice_v1",
+        requestId: crypto.randomUUID(),
       });
-      if (!upload.ok) {
-        throw new Error("upload_failed");
-      }
-      const created = await client.createJob(privacyMode, {
-        artifactUri: ticket.artifact_uri,
-        idempotencyKey: crypto.randomUUID(),
+      setResult({
+        model: response.model,
+        latency_ms: response.latency_ms,
+        needs_review: response.needs_review,
+        warnings: response.warnings ?? [],
+        structured: response.structured ?? null,
       });
-      setJob({ ...created, artifact_uri: ticket.artifact_uri, result_uri: null, demo: 0 });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "private_failed");
     } finally {
@@ -82,25 +86,28 @@ export default function App() {
     if (!job) return;
     setError(null);
     try {
-      setJob(await client.job(job.job_id));
+      setJob(await edge.job(job.job_id));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "refresh_failed");
     }
   }
+
+  const badge = result ? reviewBadge(result.needs_review, result.warnings) : null;
+  const fields = result?.structured ?? {};
 
   return (
     <main className="app">
       <header>
         <h1>Vision Assistant</h1>
         <p className="muted">
-          Trích xuất hoá đơn/hoá đơn giá trị bằng VLM, có kiểm chứng schema.
+          Trích xuất hoá đơn bằng VLM, có kiểm chứng schema và cờ cần kiểm tra.
         </p>
       </header>
 
       <section className="settings">
         <label>
-          Gateway URL
-          <input value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+          Edge URL (Worker)
+          <input value={edgeUrl} onChange={(event) => setEdgeUrl(event.target.value)} />
         </label>
         <label>
           Edge API token (chỉ giữ trong bộ nhớ)
@@ -110,6 +117,10 @@ export default function App() {
             autoComplete="off"
             onChange={(event) => setToken(event.target.value)}
           />
+        </label>
+        <label>
+          Gateway URL (local)
+          <input value={gatewayUrl} onChange={(event) => setGatewayUrl(event.target.value)} />
         </label>
       </section>
 
@@ -141,46 +152,68 @@ export default function App() {
             Chỉ bốn ảnh mẫu công khai được gửi tới Modal GPU. Không tải tài liệu cá nhân ở tab này.
           </p>
           <button disabled={busy} onClick={runDemo}>
-            Chạy demo mẫu
+            Tạo job demo mẫu
           </button>
+          <p className="muted">
+            Queue consumer chưa được nối, nên job demo dừng ở trạng thái “created” — chưa có
+            inference nào chạy.
+          </p>
         </section>
       ) : (
         <section className="panel">
           <p className="badge badge-info" role="note">
-            Tài liệu riêng tư — không rời máy này
+            Tài liệu riêng tư — local strict, không rời máy này
           </p>
           <label>
-            Chế độ riêng tư
-            <select
-              value={privacyMode}
-              onChange={(event) => setPrivacyMode(event.target.value as PrivacyMode)}
-            >
-              {PRIVATE_MODES.map((mode) => (
-                <option key={mode.value} value={mode.value}>
-                  {mode.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Tệp (PNG, JPEG, WEBP, PDF)
+            Tệp ảnh (PNG, JPEG, WEBP)
             <input
               type="file"
-              accept="image/png,image/jpeg,image/webp,application/pdf"
+              accept="image/png,image/jpeg,image/webp"
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
             />
           </label>
           <button disabled={busy} onClick={runPrivate}>
-            Gửi tài liệu
+            Phân tích local
           </button>
+          <p className="muted">
+            Ảnh được gửi thẳng tới gateway trên máy bạn. PDF chưa được nối vào pipeline này.
+          </p>
         </section>
       )}
 
       {error ? <p className="error">{error}</p> : null}
 
+      {result && badge ? (
+        <section className="panel result">
+          <h2>Kết quả local</h2>
+          <p className={`badge ${badge.tone === "warn" ? "" : "badge-info"}`} role="status">
+            {badge.label}
+          </p>
+          <dl>
+            <dt>Model</dt>
+            <dd>{result.model}</dd>
+            <dt>Latency</dt>
+            <dd>{result.latency_ms} ms</dd>
+            <dt>Số cảnh báo</dt>
+            <dd>{result.warnings.length}</dd>
+            <dt>Nhà cung cấp</dt>
+            <dd>{String(fields.supplier_name ?? "—")}</dd>
+            <dt>Ngày</dt>
+            <dd>{formatDate(fields.issue_date as string | null)}</dd>
+            <dt>Tổng tiền</dt>
+            <dd>
+              {formatAmount(
+                fields.total_amount as number | null,
+                fields.currency as string | null,
+              )}
+            </dd>
+          </dl>
+        </section>
+      ) : null}
+
       {job ? (
         <section className="panel result">
-          <h2>Trạng thái công việc</h2>
+          <h2>Trạng thái job demo</h2>
           <dl>
             <dt>Mã</dt>
             <dd>{job.job_id}</dd>

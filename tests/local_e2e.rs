@@ -65,6 +65,10 @@ impl VisionProvider for StructuredMockProvider {
         }))
     }
 
+    fn endpoint_is_local(&self) -> bool {
+        true
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             supports_structured_output: true,

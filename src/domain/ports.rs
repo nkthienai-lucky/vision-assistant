@@ -85,4 +85,8 @@ pub trait VisionProvider: Send + Sync {
         request: AnalyzeRequest,
     ) -> impl Future<Output = Result<ProviderOutput, ProviderError>> + Send;
     fn capabilities(&self) -> Capabilities;
+
+    /// Locality is a policy input: a provider kind of `Ollama` says nothing about
+    /// where its endpoint actually is, so every adapter reports its own endpoint.
+    fn endpoint_is_local(&self) -> bool;
 }

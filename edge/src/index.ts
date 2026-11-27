@@ -122,9 +122,11 @@ async function createAnalysisJob(request: Request, env: Env): Promise<Response> 
 
   const jobId = crypto.randomUUID();
   const now = new Date().toISOString();
+  // `queued` is a claim that a consumer will act. Until a Queue consumer calls
+  // the gateway, only jobs with a queue message may claim it.
   const row: JobRow = {
     job_id: jobId,
-    status: "queued",
+    status: input.artifact_uri ? "queued" : "created",
     version: 0,
     idempotency_key: idempotencyKey,
     privacy_mode: mode,
@@ -153,7 +155,14 @@ async function createAnalysisJob(request: Request, env: Env): Promise<Response> 
       artifact_uri: row.artifact_uri,
       policy_version: "v1",
     };
-    await env.JOB_QUEUE.send(message);
+    try {
+      await env.JOB_QUEUE.send(message);
+    } catch {
+      // Compensate: a row with no message would be idempotently replayed and
+      // never dispatched, so the retry must be able to create it again.
+      await env.DB.prepare("DELETE FROM jobs WHERE job_id = ?").bind(jobId).run();
+      return json({ error: "queue_unavailable" }, 503);
+    }
   }
   return json({ job_id: jobId, status: row.status, version: row.version, demo: row.demo === 1 }, 202);
 }
@@ -173,7 +182,16 @@ const worker = {
       return createAnalysisJob(request, env).then((response) => withHeaders(response, headers));
     }
     if (url.pathname === "/v1/providers" && request.method === "GET") {
-      return json({ providers: ["modal", "ollama", "llama_cpp"], demo_provider: "modal" }, 200, headers);
+      return json(
+        {
+          providers: ["modal", "ollama", "llama_cpp"],
+          demo_provider: "modal",
+          // No Queue consumer calls the Modal demo yet; the UI must not imply it does.
+          demo_ready: false,
+        },
+        200,
+        headers,
+      );
     }
     const jobMatch = /^\/v1\/jobs\/([A-Za-z0-9_-]+)$/.exec(url.pathname);
     if (jobMatch && request.method === "GET") {

@@ -1,4 +1,5 @@
 import base64
+import pytest
 import sys
 from pathlib import Path
 
@@ -61,3 +62,26 @@ def test_infer_normalizes_output(monkeypatch):
     assert out.structured == {"total": 42}
     assert out.model == "test-model"
     assert out.latency_ms >= 0
+
+
+def test_image_validation_rejects_oversized_payload(monkeypatch):
+    monkeypatch.setattr(inference, "MAX_IMAGE_BYTES", 8)
+
+    with pytest.raises(ValueError, match="image_too_large"):
+        inference.validate_image_bytes(b"\x89PNG\r\n\x1a\n\x00")
+
+
+def test_image_validation_rejects_non_image_bytes():
+    with pytest.raises(ValueError, match="unsupported_image"):
+        inference.validate_image_bytes(b"<html>not an image</html>")
+
+
+def test_image_validation_accepts_png_signature():
+    inference.validate_image_bytes(base64.b64decode(small_png_b64()))
+
+
+def test_resolve_model_refuses_a_caller_chosen_model():
+    assert inference.resolve_model(None, "configured-vlm") == "configured-vlm"
+    assert inference.resolve_model("configured-vlm", "configured-vlm") == "configured-vlm"
+    with pytest.raises(ValueError, match="model_not_allowed"):
+        inference.resolve_model("someone-elses-model", "configured-vlm")

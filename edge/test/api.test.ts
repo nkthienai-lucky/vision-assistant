@@ -80,6 +80,7 @@ describe("edge health and auth", () => {
     expect(await response.json()).toEqual({
       providers: ["modal", "ollama", "llama_cpp"],
       demo_provider: "modal",
+      demo_ready: false,
     });
   });
 });
@@ -222,7 +223,7 @@ describe("job creation", () => {
     const response = await api(`/v1/jobs/${created.job_id}`);
     const body = (await response.json()) as { status: string; privacy_mode: string };
     expect(response.status).toBe(200);
-    expect(body.status).toBe("queued");
+    expect(body.status).toBe("created");
     expect(body.privacy_mode).toBe("metadata_only_cloud");
   });
 });
@@ -237,5 +238,64 @@ describe("CORS", () => {
     });
     expect(allowed.headers.get("access-control-allow-origin")).toBe("http://localhost:5173");
     expect(blocked.headers.get("access-control-allow-origin")).toBeNull();
+  });
+});
+
+describe("dispatch honesty", () => {
+  it("marks a job created without a queue message as created, not queued", async () => {
+    const response = await api("/v1/jobs", {
+      method: "POST",
+      headers: { "idempotency-key": "idem-created-1" },
+      body: JSON.stringify({ privacy_mode: "metadata_only_cloud" }),
+    });
+    const body = (await response.json()) as { job_id: string; status: string };
+
+    expect(response.status).toBe(202);
+    expect(body.status).toBe("created");
+    const row = await env.DB.prepare("SELECT status FROM jobs WHERE job_id = ?")
+      .bind(body.job_id)
+      .first<{ status: string }>();
+    expect(row?.status).toBe("created");
+  });
+
+  it("does not advertise a ready demo until a consumer exists", async () => {
+    const response = await api("/v1/providers");
+    const body = (await response.json()) as Record<string, unknown>;
+
+    expect(body.demo_provider).toBe("modal");
+    expect(body.demo_ready).toBe(false);
+  });
+
+  it("removes the job when the queue rejects the message", async () => {
+    const key = "tenant/owner/queuefail/upload";
+    await env.UPLOADS.put(key, new Uint8Array([1, 2, 3]).buffer, {
+      httpMetadata: { contentType: "image/png" },
+    });
+    const send = vi.spyOn(env.JOB_QUEUE, "send").mockRejectedValueOnce(new Error("queue down"));
+
+    const response = await api("/v1/jobs", {
+      method: "POST",
+      headers: { "idempotency-key": "idem-queue-fail" },
+      body: JSON.stringify({
+        privacy_mode: "explicit_consent",
+        artifact_uri: "r2://vision-assistant-uploads/tenant/owner/queuefail/upload",
+      }),
+    });
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "queue_unavailable" });
+    const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM jobs").first<{ total: number }>();
+    expect(count?.total).toBe(0);
+
+    send.mockRestore();
+    const retry = await api("/v1/jobs", {
+      method: "POST",
+      headers: { "idempotency-key": "idem-queue-fail" },
+      body: JSON.stringify({
+        privacy_mode: "explicit_consent",
+        artifact_uri: "r2://vision-assistant-uploads/tenant/owner/queuefail/upload",
+      }),
+    });
+    expect(retry.status).toBe(202);
   });
 });

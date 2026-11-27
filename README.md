@@ -1,7 +1,8 @@
 # Vision Assistant — VLM trích xuất hoá đơn tiếng Việt
 
-Single-user portfolio project: nhận ảnh/PDF hoá đơn, trích xuất JSON có schema,
+Single-user portfolio project: nhận **ảnh** hoá đơn, trích xuất JSON có schema,
 kiểm chứng bằng luật deterministic, và so sánh chất lượng giữa các provider.
+PDF chưa được nối vào pipeline (xem Hạn chế).
 
 - **Control plane:** Rust + Axum (private, chạy local hoặc sau Cloudflare Tunnel).
 - **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
@@ -136,7 +137,13 @@ job `local_strict` kèm `artifact_uri` bị trả `403`.
 | `subtotal`, `vat_rate`, `vat_amount`, `line_items`, `buyer_name` | — | Mở rộng |
 
 Thiếu field ⇒ `null`, không suy diễn. Output của model chỉ là candidate; JSON
-Schema + luật nghiệp vụ quyết định `needs_review`. File schema:
+Schema + luật nghiệp vụ quyết định `needs_review`.
+
+Hợp lệ về schema **không** có nghĩa là đúng: các field quan trọng
+(`total_amount`, `tax_id`, `issue_date`, `currency`, `supplier_name`) còn phải
+được OCR text xác nhận (số tiền khớp chuỗi số hoặc dạng nhóm `1.250.000`, ngày
+khớp `dd/mm/yyyy`, tên khớp chuỗi). Không xác nhận được ⇒ `needs_review = true`.
+Warning chỉ nêu tên field, không chứa giá trị. File schema:
 `schemas/invoice_v1.json`, `schemas/receipt_v1.json`.
 
 ## Edge API
@@ -144,9 +151,9 @@ Schema + luật nghiệp vụ quyết định `needs_review`. File schema:
 | Endpoint | Việc |
 |---|---|
 | `POST /v1/uploads` | Trả presigned PUT (TTL ≤ 15 phút, ký `Content-Type`, key do server sinh `tenant/owner/<job>/upload`) |
-| `POST /v1/jobs` | Tạo job, idempotent theo `Idempotency-Key`, queue message chỉ có id |
+| `POST /v1/jobs` | Tạo job, idempotent theo `Idempotency-Key`; chỉ job có `artifact_uri` mới được đánh `queued` và gửi queue message (chỉ id) |
 | `GET /v1/jobs/:id` | Trạng thái + version (CAS) |
-| `GET /v1/providers` | Danh sách provider cho phép; `demo_provider: modal` |
+| `GET /v1/providers` | Danh sách provider cho phép; `demo_provider: modal`, `demo_ready: false` cho tới khi có consumer |
 | `GET /v1/health` | Public health check |
 
 ```bash
@@ -157,7 +164,10 @@ npm test
 ```
 
 Chuyển trạng thái job dùng compare-and-set trên `version`, nên delivery lặp từ
-Queue không ghi đè trạng thái mới hơn.
+Queue không ghi đè trạng thái mới hơn. Job không có artifact (ví dụ demo) ở trạng
+thái `created`, không phải `queued` — không có ai sẽ xử lý nó, và API không được
+nói dối về điều đó. Nếu Queue từ chối message, row bị xoá để lần retry cùng
+`Idempotency-Key` có thể tạo lại thay vì trả về job chết.
 
 ## Đánh giá (evaluation)
 
@@ -207,6 +217,13 @@ bằng cảm nhận — hiện bộ đo đã sẵn sàng, dữ liệu nhãn thì
 ## Hạn chế đã biết
 
 - **Chưa có smoke dataset thật:** không có kết quả chất lượng nào được tuyên bố.
+- **PDF chưa nối:** `pipeline/pdf.rs` có helper text-layer nhưng `validate_and_decode`
+  trả lỗi rõ ràng `PdfNotWired`; UI chỉ nhận ảnh.
+- **Demo chưa chạy inference:** chưa có Queue consumer gọi Modal; job demo dừng ở
+  `created` và `/v1/providers` báo `demo_ready: false`.
+- **Không token streaming:** SSE phát một `delta` chứa toàn bộ câu trả lời.
+- **JSON bytes contract:** ảnh gửi dạng mảng số trong JSON, nên body limit là
+  128 MiB (tương đương ảnh 25 MiB sau giải mã). Base64/multipart sẽ rẻ hơn.
 - **Chữ nhỏ / bảng nhiều cột:** DPI phải ≥ 200; dưới ngưỡng đó dấu tiếng Việt
   mất trước khi model thấy.
 - **Đếm và suy luận số học:** VLM đếm kém; không dùng cho bài toán đếm.

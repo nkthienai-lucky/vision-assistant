@@ -338,23 +338,66 @@ fn parse_rate(raw: &Value) -> Option<f64> {
     plain_number(raw)
 }
 
-/// Accepts a JSON number or a decorated string such as `1.250.000đ` / `1.250.000 VND`.
+/// Accepts a JSON number or a decorated string such as `1.250.000đ`, `1.250.000 VND`
+/// or `12.50 USD`.
+///
+/// Dots and commas are ambiguous across locales, so the separator that is only
+/// followed by a group of three digits is read as grouping and the other one as
+/// the decimal point. A lone separator with one or two trailing digits is a
+/// decimal; with three it is grouping (`1.250` -> 1250).
 fn parse_amount(raw: &Value) -> Option<f64> {
-    let cleaned = match raw {
+    let text = match raw {
         Value::Number(_) => return plain_number(raw),
-        Value::String(text) => text
-            .chars()
-            .filter(|character| {
-                !character.is_whitespace()
-                    && *character != '.'
-                    && *character != 'đ'
-                    && *character != 'Đ'
-            })
-            .collect::<String>()
-            .replace("VND", ""),
+        Value::String(text) => text,
         _ => return None,
     };
-    cleaned
+    let mut cleaned: String = text
+        .chars()
+        .filter(|character| {
+            character.is_ascii_digit()
+                || matches!(character, '.' | ',')
+                || character.is_ascii_alphabetic()
+        })
+        .collect();
+    for marker in ["VND", "USD", "đ", "Đ", "d", "D"] {
+        cleaned = cleaned.replace(marker, "");
+    }
+    if cleaned.is_empty()
+        || !cleaned
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+    {
+        return None;
+    }
+
+    let last_dot = cleaned.rfind('.');
+    let last_comma = cleaned.rfind(',');
+    let digits_after = |index: usize| {
+        cleaned[index + 1..]
+            .chars()
+            .filter(char::is_ascii_digit)
+            .count()
+    };
+
+    let normalized = match (last_dot, last_comma) {
+        (Some(dot), Some(comma)) => {
+            let (decimal, other) = if dot > comma { ('.', ',') } else { (',', '.') };
+            cleaned.replace(other, "").replace(decimal, ".")
+        }
+        (Some(index), None) | (None, Some(index)) => {
+            let separator = cleaned.as_bytes()[index] as char;
+            let tail = digits_after(index);
+            let separators = cleaned.matches(separator).count();
+            if separators > 1 || tail == 3 {
+                cleaned.replace(separator, "")
+            } else {
+                cleaned.replace(separator, ".")
+            }
+        }
+        (None, None) => cleaned,
+    };
+
+    normalized
         .parse::<f64>()
         .ok()
         .filter(|value| value.is_finite())
