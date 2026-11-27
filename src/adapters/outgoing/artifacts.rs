@@ -45,9 +45,42 @@ impl ArtifactStore {
         }
         Ok(self.root.join(candidate))
     }
+}
 
+/// Resolve every existing path component to catch symlinks that point outside
+/// the root before any file is read or written. The root itself may be a
+/// symlink; its canonical form is the trust boundary.
+fn canonical_within_root(root: &Path, path: &Path) -> Result<PathBuf, ArtifactError> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| ArtifactError::Io(error.to_string()))?;
+    let mut cursor = canonical_root.clone();
+    for component in path
+        .strip_prefix(root)
+        .map_err(|_| ArtifactError::InvalidKey(path.to_string_lossy().into_owned()))?
+    {
+        cursor.push(component);
+        match cursor.canonicalize() {
+            Ok(canonical) => {
+                if !canonical.starts_with(&canonical_root) {
+                    return Err(ArtifactError::InvalidKey(
+                        path.to_string_lossy().into_owned(),
+                    ));
+                }
+                cursor = canonical;
+            }
+            // The final component (or a not-yet-created parent) need not exist
+            // yet; existing components have already been checked above.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(ArtifactError::Io(error.to_string())),
+        }
+    }
+    Ok(cursor)
+}
+
+impl ArtifactStore {
     pub fn put_local(&self, key: &str, bytes: &[u8]) -> Result<(), ArtifactError> {
-        let path = self.resolve(key)?;
+        let path = canonical_within_root(&self.root, &self.resolve(key)?)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|error| ArtifactError::Io(error.to_string()))?;
@@ -56,7 +89,7 @@ impl ArtifactStore {
     }
 
     pub fn get_local(&self, key: &str) -> Result<Vec<u8>, ArtifactError> {
-        let path = self.resolve(key)?;
+        let path = canonical_within_root(&self.root, &self.resolve(key)?)?;
         match std::fs::read(&path) {
             Ok(bytes) => Ok(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {

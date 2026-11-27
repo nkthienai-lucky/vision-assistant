@@ -109,3 +109,98 @@ def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):
     assert report["totals"]["completed"] == 0
     assert report["totals"]["skipped"] == 20
     assert "skipped_missing_assets" in result.stderr
+    assert report["quality_baseline"] is False
+    assert report["aggregate"] == {}
+
+
+def test_amount_parser_rejects_ambiguous_separators():
+    from metrics import _as_amount
+
+    assert _as_amount("1,250.50") is None
+    assert _as_amount("1,250.5") is None
+    assert _as_amount("12.34.56") is None
+    assert _as_amount("1.250,50") == 1250.5
+    assert _as_amount("1,250") == 1250.0
+    assert _as_amount("250,5") == 250.5
+    assert _as_amount("1250.50") == 1250.5
+    assert _as_amount("1.250.000 VND") == 1250000.0
+    assert _as_amount("USD 250,5") == 250.5
+
+
+def test_text_metrics_are_published_per_entry():
+    expected = {"supplier_name": "Công ty ABC", "total_amount": 1250000}
+    actual = {"supplier_name": "Cong ty ABC", "total_amount": "1.250.000"}
+
+    report = score_extraction(expected, actual)
+
+    assert report["cer"] > 0
+    assert report["diacritic_error_rate"] > 0
+    assert report["text_fields_compared"] == 1
+
+
+def test_text_metrics_are_absent_when_no_ground_truth_text():
+    report = score_extraction({"total_amount": 1250000}, {"total_amount": 1250000})
+
+    assert "cer" not in report
+    assert "diacritic_error_rate" not in report
+    assert report["text_fields_compared"] == 0
+
+
+def test_runner_rejects_ground_truth_with_no_non_null_fields(tmp_path):
+    manifest = {
+        "entries": [
+            {
+                "id": "empty",
+                "path": "fixtures/empty.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": None, "total_amount": None},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "empty.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+
+    from run_eval import evaluate
+
+    result = evaluate("mock", manifest_path, output)
+    report = json.loads(output.read_text(encoding="utf-8"))
+
+    assert result == 1
+    assert report["totals"]["failed"] == 1
+    assert report["results"][0]["status"] == "failed"
+    assert report["results"][0]["error_class"] == "missing_ground_truth"
+
+
+def test_mock_run_marks_report_as_non_quality_baseline(tmp_path):
+    manifest = {
+        "entries": [
+            {
+                "id": "one",
+                "path": "fixtures/one.png",
+                "document_type": "invoice_vn",
+                "slice": "clean",
+                "status": "ready",
+                "ground_truth": {"supplier_name": "ABC", "total_amount": 1000},
+            }
+        ]
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "fixtures").mkdir()
+    (tmp_path / "fixtures" / "one.png").write_bytes(b"png")
+    output = tmp_path / "report.json"
+
+    from run_eval import evaluate
+
+    result = evaluate("mock", manifest_path, output)
+    report = json.loads(output.read_text(encoding="utf-8"))
+
+    assert result == 0
+    assert report["quality_baseline"] is False
+    assert report["aggregate"] == {}
+    assert report["totals"]["completed"] == 1

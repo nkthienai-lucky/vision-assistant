@@ -347,10 +347,20 @@ fn parse_rate(raw: &Value) -> Option<f64> {
 /// decimal; with three it is grouping (`1.250` -> 1250).
 fn parse_amount(raw: &Value) -> Option<f64> {
     let text = match raw {
-        Value::Number(_) => return plain_number(raw),
+        Value::Number(_) => return plain_number(raw).filter(|value| *value >= 0.0),
         Value::String(text) => text,
         _ => return None,
     };
+    // A leading sign is never part of an invoice total. Reject it rather
+    // than stripping '-' and turning a negative amount into a positive one.
+    if !text
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit() || c == '.')
+    {
+        return None;
+    }
     let mut cleaned: String = text
         .chars()
         .filter(|character| {
@@ -421,7 +431,9 @@ fn check_total(document: &ExtractedDocument, warnings: &mut Vec<String>, needs_r
         document.vat_amount,
         document.total_amount,
     ) {
-        let tolerance = 1000.0_f64.max(0.01 * total_amount);
+        // Keep the relative allowance for ordinary rounding, but cap it so a
+        // percentage of a very large total cannot swallow a real discrepancy.
+        let tolerance = 1000.0_f64.max(0.01 * total_amount.abs()).min(100_000.0);
         if (subtotal + vat_amount - total_amount).abs() > tolerance {
             warnings.push(format!(
                 "total_amount mismatch: subtotal + vat_amount differs by more than {tolerance}"

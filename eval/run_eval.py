@@ -6,7 +6,8 @@ returns an empty extraction, so it exercises the harness wiring without
 pretending to be a quality baseline.
 
 Exit codes: 0 all entries scored, 2 some entries were skipped (missing assets
-or `status: needs_asset`), 1 at least one entry failed.
+or `status: needs_asset`), 1 at least one entry failed. A `mock` run writes
+`quality_baseline: false` and no aggregates, even when its exit code is 0.
 """
 
 from __future__ import annotations
@@ -82,6 +83,35 @@ def load_manifest(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def aggregate(scored: list[dict[str, Any]]) -> dict[str, Any]:
+    """Mean accuracy, latency and text error rates over completed entries."""
+    if not scored:
+        return {}
+    result: dict[str, Any] = {
+        "mean_field_accuracy": round(
+            statistics.fmean(r["field_accuracy"] for r in scored), 4
+        ),
+        "mean_latency_ms": round(
+            statistics.fmean(r["latency_ms"] or 0 for r in scored), 1
+        ),
+    }
+    cer_values = [r["cer"] for r in scored if "cer" in r]
+    if cer_values:
+        result["mean_cer"] = round(statistics.fmean(cer_values), 4)
+        result["mean_diacritic_error_rate"] = round(
+            statistics.fmean(
+                r["diacritic_error_rate"]
+                for r in scored
+                if "diacritic_error_rate" in r
+            ),
+            4,
+        )
+        result["text_fields_compared"] = sum(
+            r.get("text_fields_compared", 0) for r in scored
+        )
+    return result
+
+
 def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
     manifest = load_manifest(manifest_path)
     root = manifest_path.parent
@@ -100,6 +130,16 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
             for field, value in entry["ground_truth"].items()
             if value is not None
         }
+        if not expected:
+            failed += 1
+            results.append(
+                {
+                    "id": entry["id"],
+                    "status": "failed",
+                    "error_class": "missing_ground_truth",
+                }
+            )
+            continue
         try:
             if provider == "mock":
                 output = run_mock(image_path, entry)
@@ -136,18 +176,10 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
             "skipped": skipped,
             "failed": failed,
         },
-        "aggregate": {
-            "mean_field_accuracy": (
-                round(statistics.fmean(r["field_accuracy"] for r in scored), 4)
-                if scored
-                else None
-            ),
-            "mean_latency_ms": (
-                round(statistics.fmean(r["latency_ms"] or 0 for r in scored), 1)
-                if scored
-                else None
-            ),
-        },
+        # A mock run exercises wiring only; publishing numeric aggregates for
+        # it invites readers to mistake empty extractions for a quality score.
+        "quality_baseline": provider != "mock" and bool(scored),
+        "aggregate": aggregate(scored) if provider != "mock" else {},
         "results": results,
     }
 

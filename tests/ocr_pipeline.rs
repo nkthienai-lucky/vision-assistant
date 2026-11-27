@@ -450,6 +450,89 @@ async fn hallucinated_total_is_flagged_even_when_schema_valid() {
 }
 
 #[tokio::test]
+async fn total_digits_inside_another_ocr_number_do_not_corroborate_the_total() {
+    let pipeline = invoice_pipeline(
+        "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1.250.000 VND",
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "tax_id": "0123456789",
+            "issue_date": "26/11/2026",
+            "total_amount": 1234,
+            "currency": "VND"
+        }),
+    );
+
+    let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(
+        response.needs_review,
+        "digits embedded in the tax id must not corroborate the total"
+    );
+    assert!(
+        response
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("total_amount")),
+        "{:?}",
+        response.warnings
+    );
+}
+
+#[tokio::test]
+async fn tax_id_digits_spanning_two_ocr_numbers_do_not_corroborate_the_tax_id() {
+    let pipeline = invoice_pipeline(
+        "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1.250.000 VND",
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "tax_id": "1234567892",
+            "issue_date": "26/11/2026",
+            "total_amount": "1.250.000",
+            "currency": "VND"
+        }),
+    );
+
+    let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(
+        response.needs_review,
+        "digits spanning the tax id and date must not corroborate the tax id"
+    );
+    assert!(
+        response
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("tax_id")),
+        "{:?}",
+        response.warnings
+    );
+}
+
+#[tokio::test]
+async fn comma_grouped_total_in_ocr_corroborates_without_review() {
+    let pipeline = invoice_pipeline(
+        "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1,250,000 VND",
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "tax_id": "0123456789",
+            "issue_date": "26/11/2026",
+            "total_amount": 1_250_000,
+            "currency": "VND"
+        }),
+    );
+
+    let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(
+        !response.needs_review,
+        "comma-grouped OCR total must corroborate: {:?}",
+        response.warnings
+    );
+}
+
+#[tokio::test]
 async fn corroborated_critical_fields_are_not_flagged() {
     let pipeline = invoice_pipeline(
         "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nNgày 26/11/2026\nTổng cộng 1.250.000 VND",
@@ -464,6 +547,62 @@ async fn corroborated_critical_fields_are_not_flagged() {
     );
 
     let response = pipeline.run(schema_request()).await.expect("pipeline ok");
+
+    assert!(!response.needs_review, "{:?}", response.warnings);
+}
+
+#[tokio::test]
+async fn document_extraction_without_a_schema_is_flagged_unvalidated() {
+    let request = document_request();
+    assert!(request.schema_id.is_none());
+    let pipeline = pipeline_with(
+        ProviderKind::Mock,
+        true,
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        "HÓA ĐƠN\nCông ty ABC\nMST 0123456789\nTổng cộng 1.250.000 VND",
+        extraction_output(json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "tax_id": "0123456789",
+            "issue_date": "26/11/2026",
+            "total_amount": "1.250.000",
+            "currency": "VND"
+        })),
+    );
+
+    let response = pipeline.run(request).await.expect("pipeline ok");
+
+    assert!(
+        response.needs_review,
+        "unvalidated structured output must never be presented as checked"
+    );
+    assert!(
+        response
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("not validated")),
+        "{:?}",
+        response.warnings
+    );
+}
+
+#[tokio::test]
+async fn non_extraction_tasks_without_schema_are_not_flagged() {
+    let mut request = support::fixtures::small_image_question_request();
+    request.schema_id = None;
+    let pipeline = pipeline_with(
+        ProviderKind::Mock,
+        true,
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        "irrelevant OCR",
+        fake_vlm_output(),
+    );
+
+    let response = pipeline.run(request).await.expect("pipeline ok");
 
     assert!(!response.needs_review, "{:?}", response.warnings);
 }

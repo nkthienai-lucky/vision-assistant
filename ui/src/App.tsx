@@ -3,6 +3,8 @@ import {
   EdgeClient,
   GatewayClient,
   SAMPLE_IMAGES,
+  checkEdgeTrust,
+  checkGatewayTrust,
   demoJobAllowed,
   type JobStatus,
 } from "./api";
@@ -30,13 +32,35 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const edge = useMemo(() => new EdgeClient(edgeUrl, token), [edgeUrl, token]);
-  const gateway = useMemo(() => new GatewayClient(gatewayUrl), [gatewayUrl]);
+  /** Panels are scoped to the tab that produced them; switching tabs clears them. */
+  function switchTab(next: Tab) {
+    if (next !== tab) {
+      setResult(null);
+      setJob(null);
+      setError(null);
+      setTab(next);
+    }
+  }
+
+  const edgeTrust = useMemo(() => checkEdgeTrust(edgeUrl, window.location.href), [edgeUrl]);
+  const gatewayTrust = useMemo(() => checkGatewayTrust(gatewayUrl), [gatewayUrl]);
+  const edge = useMemo(
+    () => new EdgeClient(edgeTrust.url, token),
+    [edgeTrust, token],
+  );
+  const gateway = useMemo(
+    () => new GatewayClient(gatewayTrust.url),
+    [gatewayTrust],
+  );
 
   async function runDemo() {
+    if (busy) return;
     setError(null);
     setBusy(true);
     try {
+      if (!edgeTrust.allowed) {
+        throw new Error(`Edge URL bị từ chối: ${edgeTrust.reason}. Token chỉ gửi tới cùng nguồn hoặc localhost.`);
+      }
       if (!demoJobAllowed("explicit_consent", sampleId)) {
         throw new Error("Chỉ ảnh mẫu trong danh sách mới được chạy demo.");
       }
@@ -53,10 +77,14 @@ export default function App() {
   }
 
   async function runPrivate() {
+    if (busy) return;
     setError(null);
     setResult(null);
     setBusy(true);
     try {
+      if (!gatewayTrust.allowed) {
+        throw new Error(`Gateway URL bị từ chối: ${gatewayTrust.reason}. Tài liệu riêng tư chỉ gửi tới localhost.`);
+      }
       if (!file) {
         throw new Error("Chưa chọn tệp.");
       }
@@ -83,7 +111,7 @@ export default function App() {
   }
 
   async function refresh() {
-    if (!job) return;
+    if (!job || busy) return;
     setError(null);
     try {
       setJob(await edge.job(job.job_id));
@@ -125,10 +153,10 @@ export default function App() {
       </section>
 
       <nav className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "demo"} onClick={() => setTab("demo")}>
+        <button role="tab" aria-selected={tab === "demo"} onClick={() => switchTab("demo")}>
           Demo mẫu
         </button>
-        <button role="tab" aria-selected={tab === "private"} onClick={() => setTab("private")}>
+        <button role="tab" aria-selected={tab === "private"} onClick={() => switchTab("private")}>
           Tài liệu riêng tư
         </button>
       </nav>
@@ -162,7 +190,9 @@ export default function App() {
       ) : (
         <section className="panel">
           <p className="badge badge-info" role="note">
-            Tài liệu riêng tư — local strict, không rời máy này
+            {gatewayTrust.allowed
+              ? "Tài liệu riêng tư — local strict, không rời máy này"
+              : `Gateway không được tin cậy: ${gatewayTrust.reason}. Ảnh sẽ không được gửi đi.`}
           </p>
           <label>
             Tệp ảnh (PNG, JPEG, WEBP)
@@ -181,9 +211,9 @@ export default function App() {
         </section>
       )}
 
-      {error ? <p className="error">{error}</p> : null}
+      {error ? <p className="error" role="alert">{error}</p> : null}
 
-      {result && badge ? (
+      {tab === "private" && result && badge ? (
         <section className="panel result">
           <h2>Kết quả local</h2>
           <p className={`badge ${badge.tone === "warn" ? "" : "badge-info"}`} role="status">
@@ -211,7 +241,7 @@ export default function App() {
         </section>
       ) : null}
 
-      {job ? (
+      {tab === "demo" && job ? (
         <section className="panel result">
           <h2>Trạng thái job demo</h2>
           <dl>
@@ -222,7 +252,7 @@ export default function App() {
             <dt>Phiên bản</dt>
             <dd>{job.version}</dd>
           </dl>
-          <button onClick={refresh}>Làm mới trạng thái</button>
+          <button disabled={busy} onClick={refresh}>Làm mới trạng thái</button>
         </section>
       ) : null}
     </main>

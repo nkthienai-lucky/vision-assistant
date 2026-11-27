@@ -96,24 +96,29 @@ describe("presigned uploads", () => {
     expect(await response.json()).toEqual({ error: "upload_forbidden_by_privacy_policy" });
   });
 
-  it("signs a short-lived PUT with a server-generated owner key", async () => {
+  it("returns an upload_id that is not a job id", async () => {
     const response = await api("/v1/uploads", {
       method: "POST",
       body: JSON.stringify({ privacy_mode: "explicit_consent", content_type: "image/png", size_bytes: 1024 }),
     });
-    const body = (await response.json()) as { job_id: string; upload_url: string; artifact_uri: string; expires_in: number };
+    const body = (await response.json()) as {
+      upload_id: string;
+      upload_url: string;
+      artifact_uri: string;
+      expires_in: number;
+    };
 
     expect(response.status).toBe(201);
+    expect(body.upload_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(body).not.toHaveProperty("job_id");
+    expect(body.artifact_uri).toBe(`r2://vision-assistant-uploads/tenant/owner/${body.upload_id}/upload`);
     expect(body.expires_in).toBeLessThanOrEqual(900);
-    expect(body.artifact_uri).toBe(
-      `r2://vision-assistant-uploads/tenant/owner/${body.job_id}/upload`,
-    );
     const url = new URL(body.upload_url);
     expect(url.host).toBe("local-account.r2.cloudflarestorage.com");
     expect(url.searchParams.get("X-Amz-Expires")).toBe("300");
     expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("content-type;host");
     expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
-    expect(url.pathname).toBe(`/vision-assistant-uploads/tenant/owner/${body.job_id}/upload`);
+    expect(url.pathname).toBe(`/vision-assistant-uploads/tenant/owner/${body.upload_id}/upload`);
   });
 
   it("rejects non-image content types", async () => {
@@ -202,6 +207,35 @@ describe("job creation", () => {
     expect(response.status).toBe(400);
   });
 
+  it("rejects cloud jobs that have no artifact", async () => {
+    for (const [privacy_mode, key] of [
+      ["cloud_assisted", "idem-cloud-no-artifact"],
+      ["explicit_consent", "idem-consent-no-artifact"],
+    ] as const) {
+      const response = await api("/v1/jobs", {
+        method: "POST",
+        headers: { "idempotency-key": key },
+        body: JSON.stringify({ privacy_mode }),
+      });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: "upload_required" });
+      const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM jobs").first<{ total: number }>();
+      expect(count?.total).toBe(0);
+    }
+  });
+
+  it("keeps sample-only demo jobs without an artifact", async () => {
+    const response = await api("/v1/jobs", {
+      method: "POST",
+      headers: { "idempotency-key": "idem-demo-no-artifact" },
+      body: JSON.stringify({ privacy_mode: "explicit_consent", demo: true, sample_only: true }),
+    });
+
+    expect(response.status).toBe(202);
+    expect((await response.json() as { status: string }).status).toBe("created");
+  });
+
   it("requires an idempotency key", async () => {
     const response = await api("/v1/jobs", {
       method: "POST",
@@ -209,6 +243,28 @@ describe("job creation", () => {
     });
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: "idempotency_key_required" });
+  });
+
+  it("rejects a foreign bucket in artifact_uri", async () => {
+    const key = "tenant/owner/foreign-bucket/upload";
+    await env.UPLOADS.put(key, new Uint8Array([1, 2, 3]).buffer, {
+      httpMetadata: { contentType: "image/png" },
+    });
+    const send = vi.spyOn(env.JOB_QUEUE, "send");
+    const response = await api("/v1/jobs", {
+      method: "POST",
+      headers: { "idempotency-key": "idem-foreign-bucket" },
+      body: JSON.stringify({
+        privacy_mode: "explicit_consent",
+        artifact_uri: `r2://foreign-bucket/${key}`,
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_artifact_uri" });
+    expect(send).not.toHaveBeenCalled();
+    const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM jobs").first<{ total: number }>();
+    expect(count?.total).toBe(0);
   });
 
   it("reports job status by id", async () => {

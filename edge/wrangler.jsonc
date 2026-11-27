@@ -10,6 +10,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-03-10",
   "compatibility_flags": ["nodejs_compat"],
+  // LOCAL DEV ONLY: this database_id is a placeholder, not a deployed database.
+  // Replace it with the real D1 database id before deploying (or deploy with a
+  // production override config); otherwise jobs requests will fail at runtime.
   "d1_databases": [
     {
       "binding": "DB",

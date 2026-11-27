@@ -19,6 +19,85 @@ export type PrivacyMode =
   | "cloud_assisted"
   | "explicit_consent";
 
+export interface EdgeTrust {
+  /** Whether the configured base is safe to contact. */
+  allowed: boolean;
+  /** Safe request origin; equals the configured base unchanged when rejected. */
+  url: string;
+  /** Machine-readable rejection reason when allowed is false. */
+  reason: string;
+}
+
+/**
+ * Decide whether a configured Edge base may receive the bearer token.
+ * Relative bases always use the current page origin; absolute bases must be
+ * same-origin or an explicit loopback host.
+ */
+export function checkEdgeTrust(baseUrl: string, pageUrl: string): EdgeTrust {
+  const base = baseUrl.trim();
+  if (base === "" || base === "/") {
+    return { allowed: true, url: new URL("/", pageUrl).origin, reason: "same-origin" };
+  }
+  if (base.startsWith("/")) {
+    if (base.startsWith("//") || base.startsWith("/\\")) {
+      return { allowed: false, url: base, reason: "protocol_relative_url" };
+    }
+    return { allowed: true, url: new URL(base, pageUrl).origin, reason: "same-origin" };
+  }
+  const parsed = parseUrl(base);
+  if (!parsed) {
+    return { allowed: false, url: base, reason: "invalid_edge_url" };
+  }
+  if (parsed.username || parsed.password) {
+    return { allowed: false, url: base, reason: "url_with_credentials" };
+  }
+  if (isLoopbackUrl(parsed) || sameOrigin(parsed, pageUrl)) {
+    return { allowed: true, url: parsed.origin, reason: "trusted_edge_host" };
+  }
+  return { allowed: false, url: base, reason: "untrusted_edge_host" };
+}
+
+/** Private documents may only be sent to a loopback gateway. */
+export function checkGatewayTrust(baseUrl: string): EdgeTrust {
+  const base = baseUrl.trim();
+  const parsed = parseUrl(base);
+  if (!parsed) {
+    return { allowed: false, url: base, reason: "invalid_gateway_url" };
+  }
+  if (parsed.username || parsed.password) {
+    return { allowed: false, url: base, reason: "url_with_credentials" };
+  }
+  if (!isLoopbackUrl(parsed)) {
+    return { allowed: false, url: base, reason: "gateway_must_be_local" };
+  }
+  return { allowed: true, url: parsed.origin, reason: "loopback_gateway" };
+}
+
+function parseUrl(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+function sameOrigin(candidate: URL, pageUrl: string): boolean {
+  try {
+    return candidate.origin === new URL(pageUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackUrl(parsed: URL): boolean {
+  const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    hostname === "localhost" ||
+    hostname === "::1" ||
+    /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  );
+}
+
 /** Join a configured base with an absolute path without doubling separators. */
 export function joinUrl(baseUrl: string, path: string): string {
   const base = baseUrl.trim().replace(/\/+$/, "");
@@ -74,7 +153,7 @@ export interface JobStatus {
 }
 
 export interface UploadTicket {
-  job_id: string;
+  upload_id: string;
   upload_url: string;
   artifact_uri: string;
   expires_in: number;
@@ -84,21 +163,39 @@ export interface UploadTicket {
 export class GatewayClient {
   constructor(private readonly baseUrl: string) {}
 
-  /** Runs a private document locally and returns the gateway's response. */
+  /**
+   * Runs a private document locally and returns a validated response. The
+   * gateway is checked at call time so a later edit to the URL input cannot
+   * leak document bytes to a remote host.
+   */
   async analyze(
     input: PrivateAnalyzeInput,
   ): Promise<{ model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null }> {
-    const response = await fetch(joinUrl(this.baseUrl, "/v1/analyze"), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(buildPrivateAnalyzeRequest(input)),
-    });
-    const payload = await response.json().catch(() => ({}));
+    const trust = checkGatewayTrust(this.baseUrl);
+    if (!trust.allowed) {
+      throw new Error(trust.reason);
+    }
+    let response: Response;
+    try {
+      response = await fetch(joinUrl(trust.url, "/v1/analyze"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(buildPrivateAnalyzeRequest(input)),
+      });
+    } catch {
+      throw new Error("gateway_unreachable");
+    }
+    const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
-      const code = typeof payload?.error === "string" ? payload.error : "request_failed";
+      const code =
+        payload !== null &&
+        typeof payload === "object" &&
+        typeof (payload as { error?: unknown }).error === "string"
+          ? (payload as { error: string }).error
+          : "request_failed";
       throw new Error(code);
     }
-    return payload;
+    return parseGatewayResult(payload);
   }
 }
 
@@ -177,4 +274,35 @@ export class EdgeClient {
     }
     return payload as T;
   }
+}
+
+/** Reject malformed gateway output before it reaches render or .toUpperCase(). */
+export function parseGatewayResult(
+  payload: unknown,
+): { model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null } {
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("invalid_gateway_response");
+  }
+  const body = payload as Record<string, unknown>;
+  if (
+    typeof body.model !== "string" ||
+    typeof body.latency_ms !== "number" ||
+    !Number.isFinite(body.latency_ms) ||
+    typeof body.needs_review !== "boolean" ||
+    (body.warnings !== undefined &&
+      (!Array.isArray(body.warnings) ||
+        !body.warnings.every((warning) => typeof warning === "string"))) ||
+    (body.structured !== null &&
+      body.structured !== undefined &&
+      (typeof body.structured !== "object" || Array.isArray(body.structured)))
+  ) {
+    throw new Error("invalid_gateway_response");
+  }
+  return {
+    model: body.model,
+    latency_ms: body.latency_ms,
+    needs_review: body.needs_review,
+    warnings: (body.warnings as string[] | undefined) ?? [],
+    structured: (body.structured as Record<string, unknown> | null) ?? null,
+  };
 }

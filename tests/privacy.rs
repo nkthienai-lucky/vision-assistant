@@ -95,9 +95,39 @@ fn metadata_only_cloud_metadata_has_no_content() {
 }
 
 #[tokio::test]
-async fn local_strict_rejects_remote_provider() {
-    let gate = PolicyGate::new();
-    assert!(!gate.cloud_content_allowed(PrivacyMode::LocalStrict));
+async fn local_strict_rejects_a_remote_vlm_provider_kind() {
+    use std::sync::Arc;
+    use vision_assistant::adapters::outgoing::provider::mock::{MockOcr, MockProvider};
+    use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
+    use vision_assistant::application::pipeline::preprocess::Limits;
+    use vision_assistant::domain::model::ProviderKind;
+
+    struct Noop;
+    impl TraceSink for Noop {
+        fn record(&self, _event: &'static str) {}
+    }
+
+    // ProviderKind::Modal is an enum label for a remote deployment; the
+    // pipeline must deny content in local-strict mode before calling the
+    // provider, not merely rely on PolicyGate in isolation.
+    let pipeline = ExtractionPipeline::new(
+        ProviderKind::Modal,
+        MockOcr,
+        MockProvider::new(),
+        Limits::default(),
+        Arc::new(Noop),
+    );
+
+    let mut request = support::fixtures::small_image_question_request();
+    request.privacy_mode = PrivacyMode::LocalStrict;
+    let error = pipeline.run(request).await.expect_err("must be denied");
+    let message = format!("{error}");
+    assert!(message.contains("Modal"), "{message}");
+    assert!(!message.contains("mock result"), "answer leaked: {message}");
+    assert!(
+        !message.contains("What is in this image?"),
+        "prompt leaked: {message}"
+    );
 }
 
 #[test]

@@ -48,6 +48,23 @@ fn local_artifact_rejects_absolute_and_empty_keys() {
     assert!(!dir.path().parent().unwrap().join("escape.json").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn symlinked_subdirectory_cannot_escape_the_root() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new();
+    let outside = TempDir::new();
+    symlink(outside.path(), dir.path().join("escape")).expect("create symlink");
+    let store = ArtifactStore::local(dir.path());
+
+    assert!(
+        store.put_local("escape/stolen.json", b"x").is_err(),
+        "a symlinked segment must not be used as an artifact path"
+    );
+    assert!(!outside.path().join("stolen.json").exists());
+}
+
 #[test]
 fn local_artifact_reads_back_written_bytes() {
     let dir = TempDir::new();

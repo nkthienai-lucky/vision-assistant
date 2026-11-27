@@ -3,14 +3,19 @@ import json
 import time
 from dataclasses import dataclass
 from io import BytesIO
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from schemas import AnalyzeOut
+if TYPE_CHECKING:
+    from schemas import AnalyzeOut
 
 # Matches the Rust preflight contract: a public endpoint must not accept an
-# unbounded payload just because the caller is authenticated.
+# unbounded payload just because the caller is authenticated. Kept here without
+# importing schemas to avoid a circular dependency; schemas derives its cap
+# from this constant.
 MAX_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_PIXELS = 50_000_000
+# A valid base64 string encodes at most 3 bytes per 4 characters.
+MAX_IMAGE_BASE64_CHARS = 4 * ((MAX_IMAGE_BYTES + 2) // 3)
 _PNG = b"\x89PNG\r\n\x1a\n"
 _JPEG = b"\xff\xd8\xff"
 _WEBP = b"RIFF"
@@ -45,11 +50,14 @@ class InferInput:
 
 def run_model(request: InferInput) -> tuple[str, dict[str, Any] | None]:
     """Run the configured VLM and return raw text plus optional structured data."""
+    if len(request.image_b64) > MAX_IMAGE_BASE64_CHARS:
+        raise ValueError("image_too_large")
+    image_bytes = base64.b64decode(request.image_b64, validate=True)
+    validate_image_bytes(image_bytes)
+
     from PIL import Image
     from transformers import AutoModelForImageTextToText, AutoProcessor
 
-    image_bytes = base64.b64decode(request.image_b64, validate=True)
-    validate_image_bytes(image_bytes)
     image = Image.open(BytesIO(image_bytes))
     width, height = image.size
     if width * height > MAX_IMAGE_PIXELS:
@@ -88,7 +96,7 @@ def run_model(request: InferInput) -> tuple[str, dict[str, Any] | None]:
     return text, None
 
 
-def infer(request: InferInput) -> AnalyzeOut:
+def infer(request: InferInput) -> "AnalyzeOut":
     started = time.monotonic()
     raw_text, structured = run_model(request)
     text = raw_text.strip()
@@ -100,6 +108,8 @@ def infer(request: InferInput) -> AnalyzeOut:
         if isinstance(candidate, dict):
             structured = candidate
     latency_ms = int((time.monotonic() - started) * 1000)
+    from schemas import AnalyzeOut
+
     return AnalyzeOut(
         text=text,
         structured=structured,

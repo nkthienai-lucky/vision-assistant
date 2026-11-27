@@ -4,7 +4,7 @@ Single-user portfolio project: nhận **ảnh** hoá đơn, trích xuất JSON c
 kiểm chứng bằng luật deterministic, và so sánh chất lượng giữa các provider.
 PDF chưa được nối vào pipeline (xem Hạn chế).
 
-- **Control plane:** Rust + Axum (private, chạy local hoặc sau Cloudflare Tunnel).
+- **Control plane:** Rust + Axum (private, mặc định loopback, chỉ ra ngoài qua Tunnel).
 - **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
 - **Inference:** Ollama / llama-server (local), Modal GPU (demo công khai).
 - **Validation:** JSON Schema v1 + business rules, mọi output có `needs_review`.
@@ -20,8 +20,11 @@ Browser (ui/) ──► Worker (edge/) ──► D1 (job state) ──► Queue 
                                               Modal GPU (demo mẫu) ◄────┘
 ```
 
-Hai control plane không được cùng public: Worker là entrypoint duy nhất, Axum
-nghe loopback và chỉ nhận traffic qua Tunnel hoặc gọi nội bộ.
+Hai control plane không được cùng public: Worker là entrypoint duy nhất. Axum
+nghe **127.0.0.1** theo mặc định; chỉ bind ra địa chỉ khác khi đặt rõ
+`ALLOW_NON_LOOPBACK_BIND=1`, `BIND_HOST` và `GATEWAY_AUTH_TOKEN` (không có
+xác thực người dùng trong gateway, nên Traffic công khai vẫn phải đi qua
+Cloudflare Tunnel). Không có config nào mở cổng ra `0.0.0.0` ngầm.
 
 ## Cài đặt
 
@@ -50,12 +53,25 @@ với Cloudflare dùng `wrangler secret put` (xem `edge/wrangler.jsonc`).
 
 ```bash
 ollama serve
-ollama pull glm-ocr        # OCR tiếng Việt
-ollama pull gemma4:e4b     # VLM cho VQA / semantic extraction
+# Chọn model đã có eval report; không có default ngầm trong code.
+# Xem "Đánh giá" bên dưới — hiện chưa có báo cáo chất lượng nào.
+export OCR_MODEL=<model id đã đánh giá>
+export VLM_MODEL=<model id đã đánh giá>
+ollama pull "$OCR_MODEL"
+ollama pull "$VLM_MODEL"
+
+# Giữ một model trên GPU 8GB; tránh cạnh tranh VRAM.
+export OLLAMA_MAX_LOADED_MODELS=1
+export OLLAMA_NUM_PARALLEL=1
 
 cp .env.example .env       # tuỳ chỉnh PORT, model
-cargo run                  # gateway tại http://localhost:8080
+cargo run                  # gateway tại http://127.0.0.1:8080
 ```
+
+`README` trước đây gợi `ollama pull gemma4:e4b` nhưng code mặc định
+`qwen2.5vl:7b` — hai lựa chọn không khớp và **chưa model nào được đánh giá**.
+Vì vậy gateway hiện **bắt buộc** `OCR_MODEL` và `VLM_MODEL`; thiếu sẽ thoát với
+lỗi cấu hình. Không model nào được phong làm default trước khi có eval report.
 
 Gọi thử:
 
@@ -84,10 +100,17 @@ bash scripts/smoke_local.sh
 Script chỉ in metadata (model, latency, needs_review, số warning) — không in
 nội dung ảnh, OCR text hay giá trị trích xuất.
 
-## Chạy demo Modal (GPU online)
+## Chạy demo Modal (GPU online) — CHƯA SẴN SÀNG
+
+**Không dùng được làm demo công khai:** chưa có Queue consumer gọi Modal, job
+demo dừng ở `created` và `/v1/providers` báo `demo_ready: false`. Các lệnh dưới
+đây chỉ để deploy thử nghiệm inference endpoint, không phải luồng demo end-to-end.
 
 Demo công khai **chỉ dùng ảnh mẫu không nhạy cảm**; UI hiển thị badge
-“Sample demo — no private uploads”.
+“Sample demo — no private uploads”. Mỗi lần nội dung đi tới provider từ xa
+dưới chế độ đồng ý (`cloud_assisted` / `explicit_consent`) phát một audit event
+**không chứa nội dung**: provider, model, timestamp, privacy_mode, consent=true
+— không có ảnh, text, prompt hay URL.
 
 ```bash
 export MODAL_TOKEN_ID=...          # từ Modal dashboard
@@ -197,7 +220,9 @@ bash scripts/validate_all.sh
 
 Chạy `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all`,
 `pytest -q modal eval`, edge tests + dry-run bundle, UI tests + build. Bước
-nào không chạy được sẽ in `SKIPPED` kèm lý do và không được tính là pass.
+nào không chạy được sẽ in `SKIPPED` kèm lý do. **SKIPPED không phải PASS**:
+script thoát mã `1` nếu có bước bị bỏ qua, kèm thông báo
+`skipped is not a pass`; chỉ thoát `0` khi mọi bước đều chạy và pass.
 
 ## VLM khác gì LLM + OCR?
 
@@ -228,7 +253,9 @@ bằng cảm nhận — hiện bộ đo đã sẵn sàng, dữ liệu nhãn thì
   mất trước khi model thấy.
 - **Đếm và suy luận số học:** VLM đếm kém; không dùng cho bài toán đếm.
 - **VRAM:** RTX 5060 8GB, một request GPU tại một thời điểm; model 6–7GB không
-  coexist với model khác. Admission fail-closed.
+  coexist với model khác. Admission fail-closed. Đặt `OLLAMA_MAX_LOADED_MODELS=1`
+  và `OLLAMA_NUM_PARALLEL=1` để Ollama không giữ nhiều model/request cùng lúc (xem
+  `.env.example`).
 - **Modal cold start:** vài chục giây cho lần gọi đầu; timeout 600s.
 - **Dấu tiếng Việt:** rủi ro cao nhất ở tiền và ngày; `diacritic_error_rate`
   tồn tại để đo đúng lỗi này.

@@ -226,6 +226,23 @@ fn clean_invoice_has_no_warnings() {
 }
 
 #[test]
+fn huge_relative_tolerance_does_not_hide_an_invoice_total_mismatch() {
+    let mut value = valid_invoice();
+    // 1% of 1,000,000,000 is 10,000,000 — larger than the whole discrepancy.
+    // The relative allowance must be capped so the mismatch is still caught.
+    value["total_amount"] = serde_json::json!(1_000_000_000);
+    value["subtotal"] = serde_json::json!(990_000_000);
+    value["vat_amount"] = serde_json::json!(0);
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.needs_review, "wat: {:?}", report.warnings);
+    assert!(
+        report.warnings.iter().any(|w| w.contains("total_amount")),
+        "wat: {:?}",
+        report.warnings
+    );
+}
+
+#[test]
 fn amount_parser_keeps_decimal_fractions() {
     for (raw, expected) in [
         ("12.50", 12.5_f64),
@@ -242,6 +259,37 @@ fn amount_parser_keeps_decimal_fractions() {
         let document = report.normalized.expect("normalized document");
         assert_eq!(document.total_amount, Some(expected), "raw amount {raw}");
     }
+}
+
+#[test]
+fn signed_amount_strings_are_rejected_not_unwrapped() {
+    let mut value = valid_invoice();
+    for raw in ["-5.00", "-1250000", "-1,250.000", "-5000 VND"] {
+        value["total_amount"] = serde_json::json!(raw);
+        value["subtotal"] = serde_json::Value::Null;
+        value["vat_amount"] = serde_json::Value::Null;
+        let report = validate_document(&value, "invoice_v1").unwrap();
+        let document = report.normalized.expect("normalized document");
+        assert_eq!(document.total_amount, None, "raw amount {raw}");
+        assert!(report.needs_review, "raw amount {raw}");
+        assert!(
+            report.warnings.iter().any(|w| w.contains("total_amount")),
+            "raw amount {raw}: {:?}",
+            report.warnings
+        );
+    }
+}
+
+#[test]
+fn negative_json_number_total_is_rejected() {
+    let mut value = valid_invoice();
+    value["total_amount"] = serde_json::json!(-5.0);
+    value["subtotal"] = serde_json::Value::Null;
+    value["vat_amount"] = serde_json::Value::Null;
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    let document = report.normalized.expect("normalized document");
+    assert_eq!(document.total_amount, None);
+    assert!(report.needs_review);
 }
 
 #[test]

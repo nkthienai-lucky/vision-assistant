@@ -14,6 +14,12 @@ describe("formatAmount", () => {
     expect(formatAmount(1234.5, "USD")).toBe("1,234.5 USD");
   });
 
+  it("coerces numeric strings before formatting", () => {
+    expect(formatAmount("1250000", "VND")).toBe("1.250.000 VND");
+    expect(formatAmount("12.5", "USD")).toBe("12.5 USD");
+    expect(formatAmount("not-a-number", "USD")).toBe("—");
+  });
+
   it("renders a dash for missing amounts", () => {
     expect(formatAmount(null, "VND")).toBe("—");
     expect(formatAmount(undefined, "VND")).toBe("—");

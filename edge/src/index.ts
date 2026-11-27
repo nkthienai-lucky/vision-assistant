@@ -1,6 +1,6 @@
 import type { Env, JobMessage, JobRow } from "./types";
 import { getJob, insertJob } from "./jobs";
-import { canUpload, createJob, type PrivacyMode, type UploadRequest } from "./policy";
+import { canUpload, createJob, type PrivacyMode } from "./policy";
 import { createUploadKey, presignPut } from "./storage";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
@@ -37,6 +37,8 @@ function authorized(request: Request, env: Env): boolean {
   if (!authorization.startsWith(prefix)) return false;
   const supplied = authorization.slice(prefix.length);
   if (supplied.length !== expected.length) return false;
+  // The XOR loop below is constant-time; keep it that way (no early exit or
+  // data-dependent branches) when changing token comparison.
   let difference = 0;
   for (let index = 0; index < expected.length; index += 1) {
     difference |= expected.charCodeAt(index) ^ supplied.charCodeAt(index);
@@ -76,11 +78,11 @@ async function createUpload(request: Request, env: Env): Promise<Response> {
     return json({ error: "invalid_size" }, 400);
   }
 
-  const jobId = crypto.randomUUID();
-  const objectKey = createUploadKey(jobId);
+  const uploadId = crypto.randomUUID();
+  const objectKey = createUploadKey(uploadId);
   const uploadUrl = await presignPut(env, objectKey, input.content_type, 300);
   return json({
-    job_id: jobId,
+    upload_id: uploadId,
     upload_url: uploadUrl,
     artifact_uri: `r2://${env.R2_BUCKET_NAME}/${objectKey}`,
     expires_in: 300,
@@ -94,18 +96,22 @@ async function createAnalysisJob(request: Request, env: Env): Promise<Response> 
   const mode = privacyMode(input.privacy_mode);
   if (!mode) return json({ error: "invalid_privacy_mode" }, 400);
   const demo = input.demo === true;
-  const upload: UploadRequest | null = typeof input.artifact_uri === "string" ? { contentType: "application/octet-stream" } : null;
-  const policy = createJob({ privacyMode: mode, upload, demo });
   if (demo && (mode !== "explicit_consent" || input.sample_only !== true)) {
     return json({ error: "demo_requires_sample_only_and_explicit_consent" }, 400);
   }
-  if (policy.uploadRequired && !upload) return json({ error: "upload_required" }, 400);
-  if (upload && !policy.allowedCloudContent) return json({ error: "cloud_content_forbidden_by_privacy_policy" }, 403);
-  if (typeof input.artifact_uri === "string" && !/^r2:\/\/[^/]+\/tenant\/owner\/[A-Za-z0-9_-]+\/upload$/.test(input.artifact_uri)) {
-    return json({ error: "invalid_artifact_uri" }, 400);
+  const upload = typeof input.artifact_uri === "string" ? { contentType: "application/octet-stream" } : null;
+  const policy = createJob({ privacyMode: mode, upload, demo });
+  if (typeof input.artifact_uri !== "string" && policy.allowedCloudContent && !demo) {
+    return json({ error: "upload_required" }, 400);
   }
+  if (upload && !policy.allowedCloudContent) return json({ error: "cloud_content_forbidden_by_privacy_policy" }, 403);
   if (typeof input.artifact_uri === "string") {
-    const key = input.artifact_uri.slice(`r2://${env.R2_BUCKET_NAME}/`.length);
+    const prefix = `r2://${env.R2_BUCKET_NAME}/`;
+    if (!input.artifact_uri.startsWith(prefix)) return json({ error: "invalid_artifact_uri" }, 400);
+    if (!/^r2:\/\/[^/]+\/tenant\/owner\/[A-Za-z0-9_-]+\/upload$/.test(input.artifact_uri)) {
+      return json({ error: "invalid_artifact_uri" }, 400);
+    }
+    const key = input.artifact_uri.slice(prefix.length);
     const object = await env.UPLOADS.head(key);
     if (!object || object.size < 1 || object.size > MAX_UPLOAD_BYTES) return json({ error: "upload_not_found_or_invalid_size" }, 400);
     if (object.httpMetadata?.contentType && !MIME_ALLOWLIST.has(object.httpMetadata.contentType.toLowerCase())) {

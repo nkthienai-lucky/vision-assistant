@@ -8,14 +8,20 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::application::pipeline::preprocess::{Limits, PreprocessError, validate_and_decode};
-use crate::domain::model::{AnalyzeRequest, AnalyzeResponse, ProviderKind};
+use crate::domain::model::{
+    AnalyzeRequest, AnalyzeResponse, ProviderKind, VisionTask, audit_remote_consent,
+};
 use crate::domain::policy::PolicyGate;
 use crate::domain::ports::{
     OcrRecognizer, OcrResult, ProviderError, ProviderOutput, VisionProvider,
 };
-use crate::domain::validator::{ExtractedDocument, ValidationError, validate_document};
+use crate::domain::validator::{
+    ExtractedDocument, SCHEMA_VERSION, ValidationError, validate_document,
+};
 
 pub const PIPELINE_VERSION: &str = "v1";
+/// Fixed identifier of the extraction prompt template sent to the VLM.
+pub const EXTRACTION_PROMPT_VERSION: &str = "extract-v1";
 
 /// Redacted stage notifications. Values are fixed identifiers, never content.
 pub trait TraceSink: Send + Sync {
@@ -81,7 +87,6 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
                 request.privacy_mode
             )));
         }
-
         self.trace.record("preprocess");
         let image = validate_and_decode(&request.image.bytes, &request.image.mime, &self.limits)?;
 
@@ -101,6 +106,10 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             .await
             .map_err(PipelineError::Provider)?;
 
+        if remote_provider || remote_ocr {
+            audit_remote_consent(&self.provider, &output.model_id, &request.privacy_mode);
+        }
+
         self.trace.record("validate");
         let value = match output.structured {
             Some(value) => value,
@@ -109,23 +118,47 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
         let mut structured = Some(value.clone());
         let mut warnings = Vec::new();
         let mut needs_review = false;
-        if let Some(schema_id) = request.schema_id.as_deref() {
-            let report = validate_document(&value, schema_id)?;
-            warnings = report.warnings;
-            needs_review = report.needs_review;
-            if let Some(document) = &report.normalized {
-                corroborate_critical_fields(&ocr.text, document, &mut warnings, &mut needs_review);
-                structured = Some(
-                    serde_json::to_value(document)
-                        .map_err(|error| PipelineError::Internal(error.to_string()))?,
+        match request.schema_id.as_deref() {
+            Some(schema_id) => {
+                let report = validate_document(&value, schema_id)?;
+                warnings = report.warnings;
+                needs_review = report.needs_review;
+                if let Some(document) = &report.normalized {
+                    corroborate_critical_fields(
+                        &ocr.text,
+                        document,
+                        &mut warnings,
+                        &mut needs_review,
+                    );
+                    structured = Some(
+                        serde_json::to_value(document)
+                            .map_err(|error| PipelineError::Internal(error.to_string()))?,
+                    );
+                }
+            }
+            None if request.task == VisionTask::DocumentExtraction => {
+                // An unvalidated document extraction must not be presented as
+                // already checked. The caller can retry with a known schema;
+                // the raw provider output is still returned for inspection.
+                needs_review = true;
+                warnings.push(
+                    "structured output not validated: document extraction requires a schema"
+                        .to_owned(),
                 );
             }
+            None => {}
         }
 
         Ok(AnalyzeResponse {
             request_id: request.request_id,
             provider: self.provider.clone(),
             model: output.model_id,
+            schema_version: request
+                .schema_id
+                .clone()
+                .unwrap_or_else(|| SCHEMA_VERSION.to_owned()),
+            prompt_version: EXTRACTION_PROMPT_VERSION.to_owned(),
+            pipeline_version: PIPELINE_VERSION.to_owned(),
             text: output.text,
             structured,
             warnings,
@@ -151,21 +184,25 @@ fn corroborate_critical_fields(
     needs_review: &mut bool,
 ) {
     let haystack = ocr_text.to_lowercase();
-    let haystack_digits = digits_only(ocr_text);
+    let numbers = number_tokens(ocr_text);
     let mut flag = |field: &str| {
         warnings.push(format!("{field} not corroborated by OCR text"));
         *needs_review = true;
     };
 
     if let Some(total) = document.total_amount {
-        let whole = format!("{total:.0}");
-        let grouped = group_thousands(&whole);
-        if !haystack_digits.contains(&whole) && !haystack.contains(&grouped) {
+        let candidates = total_candidates(total);
+        if !numbers
+            .iter()
+            .any(|token| candidates.iter().any(|candidate| candidate == token))
+        {
             flag("total_amount");
         }
     }
     if let Some(tax_id) = &document.tax_id
-        && !haystack_digits.contains(tax_id.as_str())
+        && !numbers.iter().any(|token| {
+            token.bytes().all(|byte| byte.is_ascii_digit()) && token.as_str() == tax_id
+        })
     {
         flag("tax_id");
     }
@@ -187,8 +224,39 @@ fn corroborate_critical_fields(
     }
 }
 
-fn digits_only(text: &str) -> String {
-    text.chars().filter(char::is_ascii_digit).collect()
+/// OCR number tokens: maximal runs of digits and grouping/decimal separators.
+/// Kept as separate tokens so a candidate cannot match digits that span two
+/// unrelated numbers (e.g. a tax id followed by a date).
+fn number_tokens(text: &str) -> Vec<String> {
+    text.split(|character: char| {
+        !(character.is_ascii_digit() || character == '.' || character == ',' || character == '_')
+    })
+    .filter(|part| part.bytes().any(|byte| byte.is_ascii_digit()))
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Acceptable OCR spellings of a normalized total: plain digits, dot-grouped,
+/// comma-grouped and two-decimal forms (with either decimal separator).
+fn total_candidates(total: f64) -> Vec<String> {
+    let whole = format!("{total:.0}");
+    let mut candidates = vec![
+        whole.clone(),
+        group_thousands(&whole),
+        group_thousands_comma(&whole),
+    ];
+    if total.fract() != 0.0 {
+        let cents = format!("{total:.2}");
+        if let Some((left, right)) = cents.split_once('.') {
+            candidates.extend([
+                cents.clone(),
+                format!("{left},{right}"),
+                format!("{}.{}", group_thousands(left), right),
+                format!("{},{}", group_thousands(left), right),
+            ]);
+        }
+    }
+    candidates
 }
 
 fn group_thousands(digits: &str) -> String {
@@ -200,6 +268,12 @@ fn group_thousands(digits: &str) -> String {
         grouped.push(character);
     }
     grouped
+}
+
+/// Same as [`group_thousands`] with a comma separator. Locale conventions
+/// differ, so both spellings must corroborate a plain numeric total.
+fn group_thousands_comma(digits: &str) -> String {
+    group_thousands(digits).replace('.', ",")
 }
 
 fn date_forms(iso_date: &str) -> Vec<String> {

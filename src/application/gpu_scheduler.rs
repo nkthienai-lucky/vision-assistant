@@ -8,7 +8,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use futures_util::future::Either;
+use tokio::sync::Semaphore;
 
 /// Minimum free VRAM accepted by the preflight check, in MiB.
 pub const MIN_FREE_VRAM_MIB: u64 = 2048;
@@ -37,12 +38,14 @@ impl GpuProbe for StaticProbe {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SchedulerError {
     #[error("gpu saturated")]
     Saturated,
     #[error("insufficient free VRAM: {free_mib} MiB (need {MIN_FREE_VRAM_MIB} MiB)")]
     InsufficientVram { free_mib: u64 },
+    #[error("GPU preflight task failed: {0}")]
+    Internal(String),
 }
 
 pub struct GpuScheduler {
@@ -76,26 +79,24 @@ impl GpuScheduler {
         Fut: Future<Output = T> + Send,
         T: Send,
     {
-        let admitted = self.admit();
-        async move {
-            match admitted {
-                Ok(permit) => {
-                    let _held = permit;
-                    Ok(f().await)
-                }
-                Err(error) => Err(error),
+        // Acquire the slot before probing: a probe must not run for work that
+        // would be rejected as saturated, and the permit is dropped on a
+        // preflight failure.
+        let admitted = match self.permits.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => return Either::Left(std::future::ready(Err(SchedulerError::Saturated))),
+        };
+        let probe = Arc::clone(&self.probe);
+        Either::Right(async move {
+            let free_mib = tokio::task::spawn_blocking(move || probe.free_vram_mib())
+                .await
+                .map_err(|error| SchedulerError::Internal(error.to_string()))?;
+            if free_mib < MIN_FREE_VRAM_MIB {
+                return Err(SchedulerError::InsufficientVram { free_mib });
             }
-        }
-    }
-
-    fn admit(&self) -> Result<OwnedSemaphorePermit, SchedulerError> {
-        let free_mib = self.probe.free_vram_mib();
-        if free_mib < MIN_FREE_VRAM_MIB {
-            return Err(SchedulerError::InsufficientVram { free_mib });
-        }
-        self.permits
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| SchedulerError::Saturated)
+            // Hold the slot for the duration of the admitted work.
+            let _held = admitted;
+            Ok(f().await)
+        })
     }
 }

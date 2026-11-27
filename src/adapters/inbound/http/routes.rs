@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Json, Router,
     extract::State,
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -73,11 +73,36 @@ pub fn router() -> Router {
     router_with_state(AppState::new(pipeline, GpuScheduler::default()))
 }
 
+/// Offline mock router with an owner token configured. Used by auth tests and
+/// by any deployment that exposes the gateway outside loopback.
+pub fn router_with_token(token: String) -> Router {
+    let pipeline = ExtractionPipeline::new(
+        ProviderKind::Mock,
+        MockOcr,
+        MockProvider::new(),
+        Limits::default(),
+        Arc::new(NoopTrace),
+    );
+    router_with_state_and_token(
+        AppState::new(pipeline, GpuScheduler::default()),
+        Some(token),
+    )
+}
+
 pub fn router_with_state<O, V>(state: AppState<O, V>) -> Router
 where
     O: OcrRecognizer + 'static,
     V: VisionProvider + 'static,
 {
+    router_with_state_and_token(state, None)
+}
+
+pub fn router_with_state_and_token<O, V>(state: AppState<O, V>, token: Option<String>) -> Router
+where
+    O: OcrRecognizer + 'static,
+    V: VisionProvider + 'static,
+{
+    let token = Arc::new(token);
     Router::new()
         .route("/health", get(health))
         .route("/v1/analyze", post(analyze::<O, V>))
@@ -86,11 +111,57 @@ where
             post(super::sse::analyze_stream::<O, V>),
         )
         .layer(axum::middleware::from_fn(super::trace::trace_layer))
+        .layer(axum::middleware::from_fn(
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let gate = Arc::clone(&token);
+                async move { require_token(gate.as_deref(), request, next).await }
+            },
+        ))
         // The contract sends image bytes as a JSON number array, so a 25 MiB
         // image can be ~100 MiB on the wire. Preflight still enforces the
         // decoded byte and pixel caps; this limit only stops unbounded bodies.
         .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+async fn require_token(
+    expected: Option<&str>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let Some(expected) = expected else {
+        return next.run(request).await;
+    };
+    // Health stays public so uptime probes work without credentials.
+    if request.uri().path() == "/health" {
+        return next.run(request).await;
+    }
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or_default();
+    if constant_time_eq(expected.as_bytes(), supplied.as_bytes()) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        )
+            .into_response()
+    }
+}
+
+fn constant_time_eq(expected: &[u8], supplied: &[u8]) -> bool {
+    // Compare every byte of the expected token; length mismatch still costs a
+    // full pass so the response time does not reveal the token length.
+    let mut difference = (expected.len() ^ supplied.len()) as u8;
+    for (index, byte) in expected.iter().enumerate() {
+        let other = supplied.get(index).copied().unwrap_or(0);
+        difference |= byte ^ other;
+    }
+    difference == 0
 }
 
 async fn health() -> Json<Value> {
@@ -150,6 +221,10 @@ impl From<SchedulerError> for ApiError {
                     "free_vram_mib": free_mib,
                     "required_vram_mib": MIN_FREE_VRAM_MIB,
                 }),
+            },
+            SchedulerError::Internal(_) => Self {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                body: json!({ "error": "gpu_preflight", "retry_after": RETRY_AFTER_SECS }),
             },
         }
     }

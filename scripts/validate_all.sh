@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Full validation for the vision-assistant repo.
 #
-# Every step either passes or is reported as SKIPPED with the reason. A missing
-# external tool never counts as a pass, and the exit code is non-zero when any
-# step fails.
+# Every step must pass. SKIPPED is explicitly not a pass: the script exits
+# non-zero if any step was skipped or failed.
 set -uo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -96,10 +95,9 @@ for step in "${skipped_steps[@]}"; do
   printf 'skipped: %s\n' "$step"
 done
 
-if [ "$failed" -gt 0 ]; then
+if [ "$failed" -gt 0 ] || [ "$skipped" -gt 0 ]; then
+  printf 'skipped is not a pass: %d passed, %d failed, %d skipped\n' \
+    "$passed" "$failed" "$skipped" >&2
   exit 1
-fi
-if [ "$skipped" -gt 0 ]; then
-  printf 'Some checks did not run; this run does not certify the full suite.\n'
 fi
 exit 0

@@ -8,14 +8,14 @@ provider output and frozen ground truth.
 from __future__ import annotations
 
 import re
+import statistics
 import unicodedata
 from typing import Any
 
 _SPACE = re.compile(r"\s+")
-# Vietnamese/ASCII-ish numeric punctuation accepted in extracted amounts.
-_AMOUNT_NOISE = re.compile(r"[^\d,.\-]")
-
-
+# Free-text fields for which character/diacritic error rates are meaningful.
+TEXT_FIELDS = {"supplier_name", "issue_date", "currency", "tax_id", "invoice_no"}
+_AMOUNT_FIELDS = {"total_amount", "subtotal", "vat_amount"}
 def normalize(text: str) -> str:
     """NFC-normalize, case-fold and collapse whitespace."""
     return _SPACE.sub(" ", unicodedata.normalize("NFC", text).strip()).casefold()
@@ -73,28 +73,27 @@ def _as_amount(value: Any) -> float | None:
         return None
     if isinstance(value, (int, float)):
         return float(value)
-    if isinstance(value, str):
-        cleaned = _AMOUNT_NOISE.sub("", value)
-        if not cleaned:
-            return None
-        # Vietnamese grouping: dots separate thousands, comma is decimal.
-        if "," in cleaned and "." in cleaned:
-            cleaned = cleaned.replace(".", "").replace(",", ".")
-        elif cleaned.count(".") > 1:
-            cleaned = cleaned.replace(".", "")
-        elif cleaned.count(",") == 1 and len(cleaned.split(",")[-1]) != 3:
-            cleaned = cleaned.replace(",", ".")
-        else:
-            cleaned = cleaned.replace(",", "")
-        try:
-            return float(cleaned)
-        except ValueError:
-            return None
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().replace(" ", "").replace("_", "")
+    # Currency suffixes/prefixes are metadata, not part of the numeric value.
+    cleaned = re.sub(r"(?i)(?:vnd|usd|d)$", "", cleaned)
+    cleaned = re.sub(r"(?i)^(?:vnd|usd)", "", cleaned)
+    if re.fullmatch(r"-?\d+", cleaned):
+        return float(cleaned)
+    # One separator: decimal when 1-2 trailing digits, thousands when 3.
+    if re.fullmatch(r"-?\d+[.,]\d{1,2}", cleaned):
+        return float(cleaned.replace(",", "."))
+    if re.fullmatch(r"-?\d{1,3}(?:[.,]\d{3})+", cleaned):
+        return float(re.sub(r"[.,]", "", cleaned))
+    # Two separators: groups must come before the decimal mark.
+    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?", cleaned):
+        return float(cleaned.replace(".", "").replace(",", "."))
     return None
 
 
 def _fields_match(field: str, expected: Any, actual: Any) -> bool:
-    if field in {"total_amount", "subtotal", "vat_amount"}:
+    if field in _AMOUNT_FIELDS:
         expected_amount = _as_amount(expected)
         actual_amount = _as_amount(actual)
         if expected_amount is None or actual_amount is None:
@@ -120,6 +119,8 @@ def score_extraction(expected: dict[str, Any], actual: dict[str, Any]) -> dict[s
     report: dict[str, Any] = {}
     correct = 0
     missing: list[str] = []
+    cer_values: list[float] = []
+    diacritic_values: list[float] = []
     for field, expected_value in expected.items():
         present = field in actual
         matches = present and _fields_match(field, expected_value, actual[field])
@@ -128,9 +129,20 @@ def score_extraction(expected: dict[str, Any], actual: dict[str, Any]) -> dict[s
             correct += 1
         if not present:
             missing.append(field)
+        if field in TEXT_FIELDS and isinstance(expected_value, str):
+            actual_text = actual.get(field)
+            if isinstance(actual_text, str):
+                cer_values.append(cer(expected_value, actual_text))
+                diacritic_values.append(
+                    diacritic_error_rate(expected_value, actual_text)
+                )
     total = len(expected)
     report["correct_fields"] = correct
     report["total_fields"] = total
     report["field_accuracy"] = (correct / total) if total else 0.0
     report["missing_fields"] = missing
+    if cer_values:
+        report["cer"] = round(statistics.fmean(cer_values), 4)
+        report["diacritic_error_rate"] = round(statistics.fmean(diacritic_values), 4)
+    report["text_fields_compared"] = len(cer_values)
     return report

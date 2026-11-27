@@ -53,6 +53,35 @@ fn provider_error_becomes_error_class_only() {
 }
 
 #[test]
+fn provider_error_classes_are_allowlisted_to_canonical_codes() {
+    for (payload, expected) in [
+        (r#"{"error":{"type":"invalid_request"}}"#, "invalid_request"),
+        (
+            r#"{"error":{"code":"rate_limit_exceeded"}}"#,
+            "rate_limit_exceeded",
+        ),
+        (r#"{"error":{"type":"server_error"}}"#, "server_error"),
+        (
+            r#"{"error":{"code":"context_length_exceeded"}}"#,
+            "context_length_exceeded",
+        ),
+        // Arbitrary provider text must be replaced, not passed through.
+        (
+            r#"{"error":{"message":"Hóa đơn ABC","type":"PII: customer 123"}}"#,
+            "provider_error",
+        ),
+        (r#"{"error":{"code":"msg"}}"#, "provider_error"),
+        (r#"{"error":{"type":"error_😀"}}"#, "provider_error"),
+    ] {
+        assert_eq!(
+            parse_provider_chunk(payload),
+            vec![StreamEvent::error(expected)],
+            "payload {payload}"
+        );
+    }
+}
+
+#[test]
 fn unparseable_chunk_becomes_invalid_response_error() {
     assert_eq!(
         parse_provider_chunk("not json"),

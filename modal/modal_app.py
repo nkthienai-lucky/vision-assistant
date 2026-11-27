@@ -1,4 +1,3 @@
-import binascii
 import os
 import secrets
 
@@ -17,6 +16,18 @@ app = modal.App("vision-assistant-vlm", image=image)
 auth_scheme = HTTPBearer()
 
 
+def require_credentials(
+    credentials: HTTPAuthorizationCredentials | None,
+) -> HTTPAuthorizationCredentials:
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="missing_authorization",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return credentials
+
+
 @app.function(
     gpu="L40S",
     timeout=600,
@@ -25,7 +36,7 @@ auth_scheme = HTTPBearer()
 @modal.fastapi_endpoint(method="POST")
 def analyze(
     request: AnalyzeRequest,
-    credentials: HTTPAuthorizationCredentials = Depends(auth_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
 ) -> AnalyzeOut:
     configured_model = os.environ.get("MODAL_VLM_MODEL")
     if not configured_model:
@@ -34,6 +45,7 @@ def analyze(
             detail="MODAL_VLM_MODEL is not configured",
         )
 
+    credentials = require_credentials(credentials)
     expected_token = os.environ.get("MODAL_AUTH_TOKEN")
     if not expected_token:
         raise HTTPException(
@@ -64,9 +76,14 @@ def analyze(
                 schema=request.schema_,
             )
         )
-    except (ValueError, binascii.Error) as error:
+    except ValueError as error:
         # Reject before the GPU does any work; the message is a stable code.
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error),
+        ) from None
+    except TypeError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="invalid_base64",
         ) from None

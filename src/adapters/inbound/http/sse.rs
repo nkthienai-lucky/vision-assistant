@@ -152,18 +152,27 @@ pub fn parse_provider_chunk(chunk: &str) -> Vec<StreamEvent> {
 /// Only a stable identifier leaves the process; provider messages may contain
 /// prompt or document text.
 fn error_class(error: &Value) -> String {
-    error
+    let raw = error
         .get("type")
         .or_else(|| error.get("code"))
         .and_then(Value::as_str)
-        .map(|value| {
-            value
-                .chars()
-                .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
-                .take(64)
-                .collect::<String>()
-        })
-        .filter(|value| !value.is_empty())
+        .unwrap_or_default();
+    // Provider messages and arbitrary codes may quote document content.
+    // Only a fixed canonical vocabulary may leave the process.
+    const CANONICAL: &[&str] = &[
+        "invalid_request",
+        "rate_limit_exceeded",
+        "server_error",
+        "context_length_exceeded",
+        "authentication_error",
+        "permission_error",
+        "not_found",
+        "unsupported_media_type",
+    ];
+    CANONICAL
+        .iter()
+        .find(|code| *code == &raw)
+        .map(|code| (*code).to_owned())
         .unwrap_or_else(|| "provider_error".to_owned())
 }
 
@@ -182,6 +191,7 @@ fn scheduler_error_class(error: SchedulerError) -> &'static str {
     match error {
         SchedulerError::Saturated => "gpu_saturated",
         SchedulerError::InsufficientVram { .. } => "gpu_preflight",
+        SchedulerError::Internal(_) => "gpu_preflight",
     }
 }
 
@@ -389,16 +399,16 @@ mod tests {
         assert!(matches!(first, StreamEvent::Started { .. }));
 
         // The worker acquires the slot just after emitting `started`.
-        let held = tokio::time::timeout(Duration::from_secs(1), async {
+        let held = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
+                // try_run indicates saturation synchronously at admission time.
                 let probe = scheduler.try_run(|| async {});
-                if matches!(
-                    futures_util::FutureExt::now_or_never(probe),
-                    Some(Err(SchedulerError::Saturated))
-                ) {
+                let outcome = futures_util::FutureExt::now_or_never(probe);
+                if matches!(outcome, Some(Err(SchedulerError::Saturated))) {
                     break;
                 }
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
         })
         .await;
@@ -406,14 +416,20 @@ mod tests {
 
         drop(receiver);
 
+        // The probe is asynchronous and cannot be polled to completion with
+        // now_or_never. Poll the whole future under a timeout instead: while
+        // the stream holds the slot, this attempt fails immediately as
+        // saturated; once the client disconnect releases the slot, it
+        // completes successfully.
         let released = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                let probe = scheduler.try_run(|| async {});
-                if futures_util::FutureExt::now_or_never(probe).is_some_and(|result| result.is_ok())
-                {
-                    break;
+                match scheduler.try_run(|| async {}).await {
+                    Ok(()) => break,
+                    Err(SchedulerError::Saturated) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("unexpected admission error: {error}"),
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await;

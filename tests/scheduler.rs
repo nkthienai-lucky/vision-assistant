@@ -1,6 +1,7 @@
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Duration;
 
 use tokio::time::sleep;
@@ -31,6 +32,24 @@ impl CommandRunner for FakeVramCommand {
 impl GpuProbe for FixedProbe {
     fn free_vram_mib(&self) -> u64 {
         self.0
+    }
+}
+
+/// A runner that blocks for a noticeable period, so a probe that runs on a
+/// Tokio worker can be distinguished from one running on a blocking thread.
+struct BlockingVramCommand {
+    delay: Duration,
+    thread_names: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl CommandRunner for BlockingVramCommand {
+    fn query(&self) -> io::Result<String> {
+        self.thread_names
+            .lock()
+            .expect("test log must not be poisoned")
+            .push(thread::current().name().unwrap_or("unnamed").to_owned());
+        thread::sleep(self.delay);
+        Ok("4096\n".to_owned())
     }
 }
 
@@ -81,6 +100,42 @@ async fn threshold_boundary_allows_work() {
     let scheduler = GpuScheduler::with_probe(1, Arc::new(FixedProbe(MIN_FREE_VRAM_MIB)));
 
     assert_eq!(scheduler.try_run(|| async { "ok" }).await.unwrap(), "ok");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn vram_probe_does_not_block_the_only_tokio_worker() {
+    let delay = Duration::from_millis(200);
+    let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let probe = NvidiaSmiProbe::with_runner(BlockingVramCommand {
+        delay,
+        thread_names: Arc::clone(&names),
+    });
+    let scheduler = GpuScheduler::with_probe(1, Arc::new(probe));
+
+    let tick = tokio::spawn(async move {
+        let mut ticks = 0;
+        let deadline = tokio::time::Instant::now() + delay;
+        while tokio::time::Instant::now() < deadline {
+            tokio::task::yield_now().await;
+            ticks += 1;
+        }
+        ticks
+    });
+
+    let admitted = scheduler.try_run(|| async { "ok" }).await;
+    let ticks = tick.await.expect("yield task must complete");
+    assert_eq!(admitted, Ok("ok"));
+    assert!(
+        ticks > 1,
+        "probe starved the single Tokio worker (ticks: {ticks})"
+    );
+    let names = names.lock().expect("test log must not be poisoned");
+    assert!(
+        names
+            .iter()
+            .any(|name| !name.starts_with("tokio-runtime-worker")),
+        "{names:?}"
+    );
 }
 
 #[test]

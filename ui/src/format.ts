@@ -5,15 +5,22 @@ export interface ReviewBadge {
 
 /** Format a currency amount; VND is rounded to whole dong with dot grouping. */
 export function formatAmount(
-  value: number | null | undefined,
+  value: number | string | null | undefined,
   currency: string | null | undefined,
 ): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed === "") {
+      return "—";
+    }
+    value = Number(trimmed);
+  }
+  if (typeof value !== "number" || !Number.isFinite(value)) {
     return "—";
   }
-  const code = (currency ?? "").toUpperCase();
+  const code = typeof currency === "string" ? currency.toUpperCase() : "";
   if (code === "VND") {
-    const rounded = Math.round(Math.abs(value)) * Math.sign(value);
+    const rounded = value === 0 ? 0 : Math.round(Math.abs(value)) * Math.sign(value);
     const grouped = new Intl.NumberFormat("de-DE", {
       maximumFractionDigits: 0,
       useGrouping: true,
