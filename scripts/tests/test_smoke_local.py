@@ -19,6 +19,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     response_body = b""
     post_delay = 0
     post_count = 0
+    use_request_schema = False
 
     def do_GET(self):
         self.send_response(200)
@@ -27,6 +28,11 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         type(self).post_count += 1
+        if type(self).use_request_schema:
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            response = json.loads(self.response_body)
+            response["schema_version"] = body["schema_id"]
+            self.response_body = json.dumps(response).encode()
         if self.post_delay:
             import time
             time.sleep(self.post_delay)
@@ -41,11 +47,13 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
 
 class SmokeLocalContractTests(unittest.TestCase):
     def run_smoke(self, status=200, body=None, fake_nvidia=None, fake_sleep=None, post_delay=0):
+        use_request_schema = body is None
         if body is None:
             body = {
                 "request_id": "smoke-local-0",
                 "provider": "ollama",
                 "model": "smoke-test-model",
+                "schema_version": "invoice_v1",
                 "text": SENSITIVE,
                 "structured": {"secret": SENSITIVE},
                 "warnings": [SENSITIVE],
@@ -55,6 +63,7 @@ class SmokeLocalContractTests(unittest.TestCase):
         FakeHandler.status = status
         FakeHandler.post_delay = post_delay
         FakeHandler.post_count = 0
+        FakeHandler.use_request_schema = use_request_schema
         FakeHandler.response_body = body if isinstance(body, bytes) else json.dumps(body).encode()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -114,6 +123,39 @@ class SmokeLocalContractTests(unittest.TestCase):
         }
         result = self.run_smoke(body=response)
         self.assertNotEqual(result.returncode, 0)
+        self.assert_no_sensitive_output(result)
+
+    def test_response_schema_version_must_match_requested_schema(self):
+        response = {
+            "request_id": "smoke-local-0",
+            "provider": "ollama",
+            "model": "smoke-test-model",
+            "schema_version": "receipt_v1",
+            "text": "ok",
+            "structured": {"document_type": "invoice_vn"},
+            "warnings": [],
+            "latency_ms": 17,
+            "needs_review": False,
+        }
+        result = self.run_smoke(body=response)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("FAIL clean invoice", result.stderr)
+        self.assert_no_sensitive_output(result)
+
+    def test_missing_response_schema_version_fails(self):
+        response = {
+            "request_id": "smoke-local-0",
+            "provider": "ollama",
+            "model": "smoke-test-model",
+            "text": "ok",
+            "structured": {"document_type": "invoice_vn"},
+            "warnings": [],
+            "latency_ms": 17,
+            "needs_review": False,
+        }
+        result = self.run_smoke(body=response)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("schema_status=valid", result.stdout)
         self.assert_no_sensitive_output(result)
 
     def test_schema_failure_warning_reports_invalid_schema(self):

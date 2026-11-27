@@ -319,6 +319,23 @@ def test_runner_does_not_score_gateway_response_with_null_latency(tmp_path, monk
     assert report["results"][0]["error_class"] == "invalid_gateway_response"
 
 
+def test_empty_gateway_manifest_cannot_qualify_as_quality_baseline(tmp_path):
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps({"entries": []}), encoding="utf-8")
+    output = tmp_path / "report.json"
+
+    from run_eval import evaluate
+
+    result = evaluate("ollama", manifest_path, output)
+    report = json.loads(output.read_text(encoding="utf-8"))
+
+    assert result == 0
+    assert report["quality_baseline"] is False
+    assert report["complete"] is True
+    assert report["totals"]["completed"] == 0
+    assert report["aggregate"] == {}
+
+
 def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):
     output = tmp_path / "mock.json"
 

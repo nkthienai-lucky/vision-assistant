@@ -154,7 +154,7 @@ PY
     continue
   fi
 
-  if python3 - "$tmp_dir/response.json" "$expected_model" <<'PY'
+  if python3 - "$tmp_dir/response.json" "$expected_model" "$schema_id" <<'PY'
 import json
 import sys
 
@@ -173,6 +173,8 @@ if not isinstance(payload.get("model"), str) or not payload["model"]:
     raise SystemExit("invalid model")
 if sys.argv[2] and payload["model"] != sys.argv[2]:
     raise SystemExit("unexpected model")
+if payload.get("schema_version") != sys.argv[3]:
+    raise SystemExit("unexpected schema version")
 if not isinstance(payload.get("text"), str):
     raise SystemExit("invalid text field")
 if not isinstance(payload.get("latency_ms"), int) or isinstance(payload["latency_ms"], bool):

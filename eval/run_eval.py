@@ -283,6 +283,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
         # it invites readers to mistake empty extractions for a quality score.
         "quality_baseline": (
             provider != "mock"
+            and bool(scored)
             and len(scored) == eligible == len(manifest["entries"])
         ),
         "aggregate": aggregate(scored) if provider != "mock" else {},
