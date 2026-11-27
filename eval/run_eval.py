@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Run the frozen smoke set through one provider and write a metrics report.
+
+Only the selected provider is contacted. `mock` performs no network calls and
+returns an empty extraction, so it exercises the harness wiring without
+pretending to be a quality baseline.
+
+Exit codes: 0 all entries scored, 2 some entries were skipped (missing assets
+or `status: needs_asset`), 1 at least one entry failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import statistics
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from metrics import score_extraction
+
+SCHEMA_IDS = {"invoice_vn": "invoice_v1", "receipt_vn": "receipt_v1"}
+PROVIDER_PRIVACY = {
+    "mock": "local_strict",
+    "ollama": "local_strict",
+    "llama-cpp": "local_strict",
+    "modal": "explicit_consent",
+}
+PROMPT = "Extract the invoice or receipt fields as JSON."
+
+
+class ProviderFailure(RuntimeError):
+    pass
+
+
+def _post_json(url: str, payload: dict[str, Any], token: str | None) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    headers = {"content-type": "application/json"}
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
+        # Never echo the response body: it can contain prompt or document text.
+        raise ProviderFailure(type(error).__name__) from error
+
+
+def run_mock(_path: Path, entry: dict[str, Any]) -> dict[str, Any]:
+    return {"structured": {}, "model": "mock-v1", "latency_ms": 0}
+
+
+def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, Any]:
+    base_url = os.environ.get("VISION_ASSISTANT_GATEWAY", "http://127.0.0.1:8080")
+    token = os.environ.get("VISION_ASSISTANT_TOKEN")
+    payload = {
+        "request_id": f"eval-{provider}-{entry['id']}",
+        "task": "document_extraction",
+        "privacy_mode": PROVIDER_PRIVACY[provider],
+        "image": {
+            "bytes": list(path.read_bytes()),
+            "mime": "image/jpeg" if path.suffix.lower() in {".jpg", ".jpeg"} else "image/png",
+        },
+        "prompt": PROMPT,
+        "schema_id": SCHEMA_IDS[entry["document_type"]],
+    }
+    response = _post_json(f"{base_url.rstrip('/')}/v1/analyze", payload, token)
+    return {
+        "structured": response.get("structured") or {},
+        "model": response.get("model"),
+        "latency_ms": response.get("latency_ms"),
+    }
+
+
+def load_manifest(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
+    manifest = load_manifest(manifest_path)
+    root = manifest_path.parent
+    results: list[dict[str, Any]] = []
+    skipped = 0
+    failed = 0
+
+    for entry in manifest["entries"]:
+        image_path = root / entry["path"]
+        if entry.get("status") == "needs_asset" or not image_path.exists():
+            skipped += 1
+            results.append({"id": entry["id"], "status": "skipped", "reason": "needs_asset"})
+            continue
+        expected = {
+            field: value
+            for field, value in entry["ground_truth"].items()
+            if value is not None
+        }
+        try:
+            if provider == "mock":
+                output = run_mock(image_path, entry)
+            else:
+                output = run_gateway(image_path, entry, provider)
+        except ProviderFailure as error:
+            failed += 1
+            results.append(
+                {"id": entry["id"], "status": "failed", "error_class": str(error)}
+            )
+            continue
+        actual = output["structured"] if isinstance(output["structured"], dict) else {}
+        score = score_extraction(expected, actual)
+        results.append(
+            {
+                "id": entry["id"],
+                "status": "completed",
+                "slice": entry["slice"],
+                "document_type": entry["document_type"],
+                "model": output.get("model"),
+                "latency_ms": output.get("latency_ms"),
+                **score,
+            }
+        )
+
+    scored = [result for result in results if result["status"] == "completed"]
+    report = {
+        "schema_version": 1,
+        "provider": provider,
+        "manifest": str(manifest_path),
+        "totals": {
+            "entries": len(manifest["entries"]),
+            "completed": len(scored),
+            "skipped": skipped,
+            "failed": failed,
+        },
+        "aggregate": {
+            "mean_field_accuracy": (
+                round(statistics.fmean(r["field_accuracy"] for r in scored), 4)
+                if scored
+                else None
+            ),
+            "mean_latency_ms": (
+                round(statistics.fmean(r["latency_ms"] or 0 for r in scored), 1)
+                if scored
+                else None
+            ),
+        },
+        "results": results,
+    }
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    if skipped:
+        print(
+            f"skipped_missing_assets: {skipped}/{len(manifest['entries'])} entries "
+            "have status needs_asset or a missing file",
+            file=sys.stderr,
+        )
+    if failed:
+        print(f"failed: {failed} entries could not be scored", file=sys.stderr)
+        return 1
+    return 2 if skipped else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--provider",
+        required=True,
+        choices=sorted(PROVIDER_PRIVACY),
+        help="provider to evaluate; only this one is contacted",
+    )
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args(argv)
+    return evaluate(args.provider, args.manifest, args.output)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

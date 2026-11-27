@@ -1,0 +1,326 @@
+{
+  "schema_version": 1,
+  "notes": "Ground truth must be filled from real documents. Entries with status needs_asset are skipped by the runner (exit code 2); do not replace them with synthetic images and claim they are real.",
+  "entries": [
+    {
+      "id": "invoice-01",
+      "path": "fixtures/invoice-01.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-02",
+      "path": "fixtures/invoice-02.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-03",
+      "path": "fixtures/invoice-03.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-04",
+      "path": "fixtures/invoice-04.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-05",
+      "path": "fixtures/invoice-05.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-06",
+      "path": "fixtures/invoice-06.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-07",
+      "path": "fixtures/invoice-07.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-08",
+      "path": "fixtures/invoice-08.png",
+      "document_type": "invoice_vn",
+      "slice": "clean",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-09",
+      "path": "fixtures/invoice-09.jpg",
+      "document_type": "invoice_vn",
+      "slice": "phone_skew",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-10",
+      "path": "fixtures/invoice-10.jpg",
+      "document_type": "invoice_vn",
+      "slice": "phone_skew",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-11",
+      "path": "fixtures/invoice-11.jpg",
+      "document_type": "invoice_vn",
+      "slice": "phone_skew",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "invoice-12",
+      "path": "fixtures/invoice-12.jpg",
+      "document_type": "invoice_vn",
+      "slice": "phone_skew",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "invoice_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-01",
+      "path": "fixtures/receipt-01.png",
+      "document_type": "receipt_vn",
+      "slice": "small_text_table",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-02",
+      "path": "fixtures/receipt-02.png",
+      "document_type": "receipt_vn",
+      "slice": "small_text_table",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-03",
+      "path": "fixtures/receipt-03.png",
+      "document_type": "receipt_vn",
+      "slice": "small_text_table",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-04",
+      "path": "fixtures/receipt-04.png",
+      "document_type": "receipt_vn",
+      "slice": "small_text_table",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-05",
+      "path": "fixtures/receipt-05.png",
+      "document_type": "receipt_vn",
+      "slice": "public_sample",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-06",
+      "path": "fixtures/receipt-06.png",
+      "document_type": "receipt_vn",
+      "slice": "public_sample",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-07",
+      "path": "fixtures/receipt-07.png",
+      "document_type": "receipt_vn",
+      "slice": "public_sample",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    },
+    {
+      "id": "receipt-08",
+      "path": "fixtures/receipt-08.png",
+      "document_type": "receipt_vn",
+      "slice": "public_sample",
+      "status": "needs_asset",
+      "ground_truth": {
+        "document_type": "receipt_vn",
+        "supplier_name": null,
+        "issue_date": null,
+        "total_amount": null,
+        "currency": null,
+        "tax_id": null,
+        "invoice_no": null
+      }
+    }
+  ]
+}
