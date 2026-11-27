@@ -1,0 +1,30 @@
+{
+  // Secrets are never stored here. Set them per environment with:
+  //   wrangler secret put EDGE_API_TOKEN
+  //   wrangler secret put R2_ACCOUNT_ID
+  //   wrangler secret put R2_ACCESS_KEY_ID
+  //   wrangler secret put R2_SECRET_ACCESS_KEY
+  // The vars below are non-secret local defaults only.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vision-assistant-edge",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-03-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vision-assistant-db",
+      "database_id": "local-dev-database-id",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "queues": {
+    "producers": [{ "binding": "JOB_QUEUE", "queue": "vision-assistant-jobs" }]
+  },
+  "r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "vision-assistant-uploads" }],
+  "vars": {
+    "R2_ACCOUNT_ID": "local-account",
+    "R2_BUCKET_NAME": "vision-assistant-uploads",
+    "ALLOWED_ORIGIN": "http://localhost:5173"
+  }
+}
