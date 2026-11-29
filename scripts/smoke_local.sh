@@ -85,31 +85,7 @@ PY
     --data "$payload" \
     "${gateway_url}/v1/analyze")"
 
-  printf '%s' "$response" | python3 - "$label" <<'PY'
-import json
-import sys
-
-label = sys.argv[1]
-try:
-    payload = json.load(sys.stdin)
-except json.JSONDecodeError:
-    raise SystemExit(f"FAIL {label}: response was not JSON")
-
-required = {"request_id", "provider", "model", "text", "latency_ms", "needs_review"}
-missing = sorted(required - payload.keys())
-if missing:
-    raise SystemExit(f"FAIL {label}: missing response fields {missing}")
-if not isinstance(payload.get("structured"), dict):
-    raise SystemExit(f"FAIL {label}: structured output is not an object")
-
-print(
-    f"PASS {label}: model={payload['model']} "
-    f"latency_ms={payload['latency_ms']} "
-    f"needs_review={payload['needs_review']} "
-    f"warnings={len(payload.get('warnings') or [])} "
-    f"schema_valid={payload['structured'] is not None}"
-)
-PY
+  printf '%s' "$response" | python3 scripts/check_smoke_response.py "$label" "$schema_id"
   if [ $? -ne 0 ]; then
     failures=$((failures + 1))
   fi
