@@ -54,12 +54,12 @@ với Cloudflare dùng `wrangler secret put` (xem `edge/wrangler.jsonc`).
 
 ```bash
 ollama serve
-# Chọn model đã có eval report; không có default ngầm trong code.
-# Xem "Đánh giá" bên dưới — hiện chưa có báo cáo chất lượng nào.
-export OCR_MODEL=<model id đã đánh giá>
-export VLM_MODEL=<model id đã đánh giá>
-ollama pull "$OCR_MODEL"
-ollama pull "$VLM_MODEL"
+# Smoke runtime 2026-11-29: cùng model đã trả response khác rỗng qua
+# /api/generate (OCR) và /api/chat (VLM); đây không phải xếp hạng độ chính xác.
+export OCR_MODEL=glm-ocr:latest
+export VLM_MODEL=glm-ocr:latest
+# Kiểm tra ID đã có trong Ollama; không cần pull nếu đã cài.
+ollama list
 
 # Giữ một model trên GPU 8GB; tránh cạnh tranh VRAM.
 export OLLAMA_MAX_LOADED_MODELS=1
@@ -80,9 +80,11 @@ cargo run                  # gateway tại http://127.0.0.1:8080
 ```
 
 `README` trước đây gợi `ollama pull gemma4:e4b` nhưng code mặc định
-`qwen2.5vl:7b` — hai lựa chọn không khớp và **chưa model nào được đánh giá**.
-Vì vậy gateway hiện **bắt buộc** `OCR_MODEL` và `VLM_MODEL`; thiếu sẽ thoát với
-lỗi cấu hình. Không model nào được phong làm default trước khi có eval report.
+`qwen2.5vl:7b` — hai lựa chọn không khớp. `glm-ocr:latest` ở trên chỉ được
+kiểm tra tương thích endpoint và response khác rỗng bằng ảnh tổng hợp; **chưa có
+đánh giá độ chính xác** trên ảnh hóa đơn/biên nhận có nhãn. Vì vậy gateway hiện
+**bắt buộc** `OCR_MODEL` và `VLM_MODEL`; thiếu sẽ thoát với lỗi cấu hình. Không
+model nào được phong làm default về chất lượng trước khi có eval report.
 
 Gọi thử:
 
@@ -102,9 +104,14 @@ curl --no-buffer --request POST http://localhost:8080/v1/analyze/stream \
   --header 'Content-Type: application/json' --data @request.json
 ```
 
-Smoke local (cần Ollama đang chạy và 3 ảnh eval):
+Smoke local (cần Ollama, gateway đang chạy và 3 ảnh eval có quyền sử dụng;
+hiện chưa có fixture nào được xác minh). Cài dependency của checker vào Python 3
+local trước lần chạy đầu tiên (Python 3 cần hỗ trợ `venv`):
 
 ```bash
+python3 -m venv .venv-smoke
+source .venv-smoke/bin/activate
+python -m pip install -r requirements-smoke.txt
 bash scripts/smoke_local.sh
 ```
 
