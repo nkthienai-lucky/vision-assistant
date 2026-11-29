@@ -57,22 +57,6 @@ export function checkEdgeTrust(baseUrl: string, pageUrl: string): EdgeTrust {
   return { allowed: false, url: base, reason: "untrusted_edge_host" };
 }
 
-/** Private documents may only be sent to a loopback gateway. */
-export function checkGatewayTrust(baseUrl: string): EdgeTrust {
-  const base = baseUrl.trim();
-  const parsed = parseUrl(base);
-  if (!parsed) {
-    return { allowed: false, url: base, reason: "invalid_gateway_url" };
-  }
-  if (parsed.username || parsed.password) {
-    return { allowed: false, url: base, reason: "url_with_credentials" };
-  }
-  if (!isLoopbackUrl(parsed)) {
-    return { allowed: false, url: base, reason: "gateway_must_be_local" };
-  }
-  return { allowed: true, url: parsed.origin, reason: "loopback_gateway" };
-}
-
 function parseUrl(value: string): URL | null {
   try {
     return new URL(value);

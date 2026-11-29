@@ -4,7 +4,6 @@ import {
   GatewayClient,
   SAMPLE_IMAGES,
   checkEdgeTrust,
-  checkGatewayTrust,
   demoJobAllowed,
   privateFlowSupported,
   type JobStatus,
@@ -25,7 +24,6 @@ export default function App() {
   const [tab, setTab] = useState<Tab>("demo");
   const [edgeUrl, setEdgeUrl] = useState("/");
   const [token, setToken] = useState("");
-  const [gatewayUrl, setGatewayUrl] = useState("http://127.0.0.1:8080");
   const [sampleId, setSampleId] = useState(SAMPLE_IMAGES[0].id);
   const [file, setFile] = useState<File | null>(null);
   const [job, setJob] = useState<JobStatus | null>(null);
@@ -44,7 +42,6 @@ export default function App() {
   }
 
   const edgeTrust = useMemo(() => checkEdgeTrust(edgeUrl, window.location.href), [edgeUrl]);
-  const gatewayTrust = useMemo(() => checkGatewayTrust(gatewayUrl), [gatewayUrl]);
   const edge = useMemo(
     () => new EdgeClient(edgeTrust.url, token),
     [edgeTrust, token],
@@ -83,9 +80,6 @@ export default function App() {
     try {
       if (!privateSupported) {
         throw new Error("Bản build tĩnh không hỗ trợ gateway có xác thực. Chạy UI bằng npm run dev để dùng proxy cục bộ.");
-      }
-      if (!gatewayTrust.allowed) {
-        throw new Error(`Gateway URL bị từ chối: ${gatewayTrust.reason}. Tài liệu riêng tư chỉ gửi tới localhost.`);
       }
       if (!file) {
         throw new Error("Chưa chọn tệp.");
@@ -151,10 +145,6 @@ export default function App() {
             onChange={(event) => setToken(event.target.value)}
           />
         </label>
-        <label>
-          Gateway URL (local)
-          <input value={gatewayUrl} onChange={(event) => setGatewayUrl(event.target.value)} />
-        </label>
       </section>
 
       <nav className="tabs" role="tablist">
@@ -195,9 +185,7 @@ export default function App() {
       ) : (
         <section className="panel">
           <p className="badge badge-info" role="note">
-            {gatewayTrust.allowed
-              ? "Tài liệu riêng tư — local strict, không rời máy này"
-              : `Gateway không được tin cậy: ${gatewayTrust.reason}. Ảnh sẽ không được gửi đi.`}
+            Tài liệu riêng tư — local strict, không rời máy này. Proxy dùng gateway loopback tại 127.0.0.1:8080 mặc định; quản trị viên có thể đổi GATEWAY_PROXY_TARGET trong cấu hình server (chỉ địa chỉ loopback).
           </p>
           <label>
             Tệp ảnh (PNG, JPEG, WEBP)

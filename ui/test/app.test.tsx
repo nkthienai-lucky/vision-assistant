@@ -57,23 +57,23 @@ describe("App host trust enforcement", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("rejects a remote gateway setting before reading the private file", async () => {
+  it("explains the actual loopback proxy target instead of offering a nonfunctional URL setting", async () => {
     render(<App />);
     const fetch = stubFetch(VALID_RESULT);
+    expect(screen.queryByLabelText("Gateway URL (local)")).toBeNull();
+
     fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
-    setInput("Gateway URL (local)", "https://gateway.example");
-    const file = new File([new Uint8Array([1, 2, 3])], "receipt.png", { type: "image/png" });
-    const arrayBuffer = vi.fn();
-    Object.defineProperty(file, "arrayBuffer", { value: arrayBuffer });
-    fireEvent.change(screen.getByLabelText("Tệp ảnh (PNG, JPEG, WEBP)"), { target: { files: [file] } });
-    fireEvent.click(screen.getByRole("button", { name: "Phân tích local" }));
+
+    expect(screen.getByRole("note").textContent).toContain("127.0.0.1:8080");
+    expect(screen.getByRole("note").textContent).toContain("GATEWAY_PROXY_TARGET");
+    await analyzeWithFile();
 
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("gateway_must_be_local");
+      expect(fetch).toHaveBeenCalledWith(
+        "/api/private/analyze",
+        expect.objectContaining({ method: "POST" }),
+      );
     });
-    expect(screen.getByRole("note").textContent).toContain("không được tin cậy");
-    expect(arrayBuffer).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
   });
 
   it("shows an error instead of crashing on a malformed gateway response", async () => {
