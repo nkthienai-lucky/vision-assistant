@@ -35,7 +35,8 @@ inference local.
 git clone <repo> vision-assistant
 cd vision-assistant
 
-# Rust gateway
+# Rust gateway (include the standard rustup shim location)
+export PATH="$HOME/.cargo/bin:$PATH"
 cargo build
 
 # Edge Worker + UI
@@ -64,7 +65,12 @@ ollama pull "$VLM_MODEL"
 export OLLAMA_MAX_LOADED_MODELS=1
 export OLLAMA_NUM_PARALLEL=1
 
-cp .env.example .env       # tuỳ chỉnh PORT, model
+# Rust does not automatically load .env; export values in this shell.
+# Copying the example is optional; edit it and export the variables manually.
+cp .env.example .env
+set -a
+source .env
+set +a
 cargo run                  # gateway tại http://127.0.0.1:8080
 ```
 
