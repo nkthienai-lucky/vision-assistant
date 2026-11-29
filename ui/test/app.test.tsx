@@ -57,18 +57,22 @@ describe("App host trust enforcement", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("refuses a remote gateway URL and drops the local-only badge claim", async () => {
+  it("rejects a remote gateway setting before reading the private file", async () => {
     render(<App />);
     const fetch = stubFetch(VALID_RESULT);
     fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
     setInput("Gateway URL (local)", "https://gateway.example");
-
-    await analyzeWithFile();
+    const file = new File([new Uint8Array([1, 2, 3])], "receipt.png", { type: "image/png" });
+    const arrayBuffer = vi.fn();
+    Object.defineProperty(file, "arrayBuffer", { value: arrayBuffer });
+    fireEvent.change(screen.getByLabelText("Tệp ảnh (PNG, JPEG, WEBP)"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("button", { name: "Phân tích local" }));
 
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("gateway_must_be_local");
     });
     expect(screen.getByRole("note").textContent).toContain("không được tin cậy");
+    expect(arrayBuffer).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 

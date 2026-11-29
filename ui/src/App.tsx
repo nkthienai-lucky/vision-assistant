@@ -6,6 +6,7 @@ import {
   checkEdgeTrust,
   checkGatewayTrust,
   demoJobAllowed,
+  privateFlowSupported,
   type JobStatus,
 } from "./api";
 import { formatAmount, formatDate, reviewBadge } from "./format";
@@ -48,10 +49,8 @@ export default function App() {
     () => new EdgeClient(edgeTrust.url, token),
     [edgeTrust, token],
   );
-  const gateway = useMemo(
-    () => new GatewayClient(gatewayTrust.url),
-    [gatewayTrust],
-  );
+  const gateway = useMemo(() => new GatewayClient(), []);
+  const privateSupported = privateFlowSupported(!import.meta.env.PROD);
 
   async function runDemo() {
     if (busy) return;
@@ -82,11 +81,17 @@ export default function App() {
     setResult(null);
     setBusy(true);
     try {
+      if (!privateSupported) {
+        throw new Error("Bản build tĩnh không hỗ trợ gateway có xác thực. Chạy UI bằng npm run dev để dùng proxy cục bộ.");
+      }
       if (!gatewayTrust.allowed) {
         throw new Error(`Gateway URL bị từ chối: ${gatewayTrust.reason}. Tài liệu riêng tư chỉ gửi tới localhost.`);
       }
       if (!file) {
         throw new Error("Chưa chọn tệp.");
+      }
+      if (file.size > 25 * 1024 * 1024) {
+        throw new Error("Ảnh vượt quá giới hạn 25 MiB.");
       }
       const buffer = await file.arrayBuffer();
       const response = await gateway.analyze({
@@ -205,8 +210,13 @@ export default function App() {
           <button disabled={busy} onClick={runPrivate}>
             Phân tích local
           </button>
+          {!privateSupported ? (
+            <p className="error" role="status">
+              Bản build tĩnh không hỗ trợ gateway có xác thực. Chạy UI bằng <code>npm run dev</code> để dùng proxy cục bộ.
+            </p>
+          ) : null}
           <p className="muted">
-            Ảnh được gửi thẳng tới gateway trên máy bạn. PDF chưa được nối vào pipeline này.
+            Ảnh được gửi qua proxy local tới gateway trên máy bạn. PDF chưa được nối vào pipeline này.
           </p>
         </section>
       )}

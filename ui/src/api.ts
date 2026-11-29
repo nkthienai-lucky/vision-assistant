@@ -109,6 +109,10 @@ export function edgeContentAllowed(mode: PrivacyMode): boolean {
   return mode === "cloud_assisted" || mode === "explicit_consent";
 }
 
+export function privateFlowSupported(isDevServer: boolean): boolean {
+  return isDevServer;
+}
+
 export interface PrivateAnalyzeInput {
   bytes: number[];
   mime: string;
@@ -161,23 +165,18 @@ export interface UploadTicket {
 }
 
 export class GatewayClient {
-  constructor(private readonly baseUrl: string) {}
+  constructor(private readonly baseUrl = "/api/private") {}
 
-  /**
-   * Runs a private document locally and returns a validated response. The
-   * gateway is checked at call time so a later edit to the URL input cannot
-   * leak document bytes to a remote host.
-   */
+  /** Uses the same-origin local dev proxy; the browser never receives the gateway token. */
   async analyze(
     input: PrivateAnalyzeInput,
   ): Promise<{ model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null }> {
-    const trust = checkGatewayTrust(this.baseUrl);
-    if (!trust.allowed) {
-      throw new Error(trust.reason);
+    if (this.baseUrl !== "/api/private") {
+      throw new Error("private_proxy_required");
     }
     let response: Response;
     try {
-      response = await fetch(joinUrl(trust.url, "/v1/analyze"), {
+      response = await fetch(`${this.baseUrl}/analyze`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(buildPrivateAnalyzeRequest(input)),
