@@ -52,31 +52,40 @@ với Cloudflare dùng `wrangler secret put` (xem `edge/wrangler.jsonc`).
 
 ## Chạy local
 
-```bash
-ollama serve
-# Smoke runtime 2026-11-29: cùng model đã trả response khác rỗng qua
-# /api/generate (OCR) và /api/chat (VLM); đây không phải xếp hạng độ chính xác.
-export OCR_MODEL=glm-ocr:latest
-export VLM_MODEL=glm-ocr:latest
-# Kiểm tra ID đã có trong Ollama; không cần pull nếu đã cài.
-ollama list
+Terminal 1 — start Ollama in the foreground with the one-model-at-a-time settings
+(these must be set in this shell before startup):
 
-# Giữ một model trên GPU 8GB; tránh cạnh tranh VRAM.
+```bash
 export OLLAMA_MAX_LOADED_MODELS=1
 export OLLAMA_NUM_PARALLEL=1
+ollama serve
+```
 
-# Rust does not automatically load .env; export values in this shell.
-# Copying the example is optional; edit it and export the variables manually.
-# In a second terminal, configure the UI dev proxy (never exposed to JS):
-# export GATEWAY_AUTH_TOKEN to the same value used by the gateway, if set.
+Terminal 2 — select installed models and start the gateway (in a new shell):
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+# Optional: set one local-only token here and in Terminal 3 to enable gateway auth.
+# Uncomment this line and the matching line in Terminal 3, using the same token.
+# export GATEWAY_AUTH_TOKEN='your-local-development-token'
+ollama list  # confirm glm-ocr:latest is installed; no pull if already present
+# Runtime smoke 2026-11-29: same model returned non-empty responses through
+# /api/generate (OCR) and /api/chat (VLM); this is not an accuracy ranking.
+export OCR_MODEL=glm-ocr:latest
+export VLM_MODEL=glm-ocr:latest
+# Rust does not automatically load .env; keep both model IDs explicit here.
+cargo run                  # gateway at http://127.0.0.1:8080
+```
+
+Terminal 3 — run the UI dev proxy (token is server-side, never exposed to JS):
+
+```bash
+# If gateway auth is configured, uncomment and use the identical local-only token
+# configured in Terminal 2; it is injected by the server and never exposed to JS.
+# export GATEWAY_AUTH_TOKEN='your-local-development-token'
 # Optional when gateway uses another loopback port (loopback targets only):
 # export GATEWAY_PROXY_TARGET=http://127.0.0.1:8080
-# Then run: cd ui && npm run dev
-cp .env.example .env
-set -a
-source .env
-set +a
-cargo run                  # gateway tại http://127.0.0.1:8080
+cd ui && npm run dev
 ```
 
 `README` trước đây gợi `ollama pull gemma4:e4b` nhưng code mặc định
@@ -105,8 +114,10 @@ curl --no-buffer --request POST http://localhost:8080/v1/analyze/stream \
 ```
 
 Smoke local (cần Ollama, gateway đang chạy và 3 ảnh eval có quyền sử dụng;
-hiện chưa có fixture nào được xác minh). Cài dependency của checker vào Python 3
-local trước lần chạy đầu tiên (Python 3 cần hỗ trợ `venv`):
+hiện chưa có fixture nào được xác minh). Nếu gateway bật auth, export cùng
+`GATEWAY_AUTH_TOKEN` đã cấu hình trong Terminal 2 vào shell chạy smoke; script chỉ
+gửi bearer token tới gateway và không in token. Cài dependency của checker vào
+Python 3 local trước lần chạy đầu tiên (Python 3 cần hỗ trợ `venv`):
 
 ```bash
 python3 -m venv .venv-smoke
@@ -115,8 +126,9 @@ python -m pip install -r requirements-smoke.txt
 bash scripts/smoke_local.sh
 ```
 
-Script chỉ in metadata (model, latency, needs_review, số warning) — không in
-nội dung ảnh, OCR text hay giá trị trích xuất.
+Script chỉ in nhãn từng ca và `schema_valid=True` sau khi checker xác nhận cấu trúc
+khớp schema; không in model, latency, `needs_review`, số warning, nội dung ảnh,
+OCR text hay giá trị trích xuất.
 
 ## Chạy demo Modal (GPU online) — CHƯA SẴN SÀNG
 

@@ -79,9 +79,15 @@ print(json.dumps({
 PY
   )"
 
+  auth_args=()
+  if [ -n "${GATEWAY_AUTH_TOKEN:-}" ]; then
+    auth_args=(--header "Authorization: Bearer ${GATEWAY_AUTH_TOKEN}")
+  fi
+
   response="$(curl --silent --show-error --max-time 300 \
     --request POST \
     --header 'Content-Type: application/json' \
+    "${auth_args[@]}" \
     --data "$payload" \
     "${gateway_url}/v1/analyze")"
 
