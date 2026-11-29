@@ -79,17 +79,29 @@ print(json.dumps({
 PY
   )"
 
-  auth_args=()
+  auth_config=""
   if [ -n "${GATEWAY_AUTH_TOKEN:-}" ]; then
-    auth_args=(--header "Authorization: Bearer ${GATEWAY_AUTH_TOKEN}")
+    if [[ ! "$GATEWAY_AUTH_TOKEN" =~ ^[A-Za-z0-9._~+/-]+=*$ ]]; then
+      printf 'GATEWAY_AUTH_TOKEN contains unsupported characters for safe curl configuration\n' >&2
+      exit 2
+    fi
+    auth_config="header = \"Authorization: Bearer ${GATEWAY_AUTH_TOKEN}\""
   fi
 
-  response="$(curl --silent --show-error --max-time 300 \
-    --request POST \
-    --header 'Content-Type: application/json' \
-    "${auth_args[@]}" \
-    --data "$payload" \
-    "${gateway_url}/v1/analyze")"
+  if [ -n "$auth_config" ]; then
+    response="$(curl --silent --show-error --max-time 300 \
+      --config - \
+      --request POST \
+      --header 'Content-Type: application/json' \
+      --data "$payload" \
+      "${gateway_url}/v1/analyze" <<<"$auth_config")"
+  else
+    response="$(curl --silent --show-error --max-time 300 \
+      --request POST \
+      --header 'Content-Type: application/json' \
+      --data "$payload" \
+      "${gateway_url}/v1/analyze")"
+  fi
 
   printf '%s' "$response" | python3 scripts/check_smoke_response.py "$label" "$schema_id"
   if [ $? -ne 0 ]; then

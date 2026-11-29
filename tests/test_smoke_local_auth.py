@@ -31,7 +31,8 @@ class SmokeLocalAuthTests(unittest.TestCase):
             curl.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
-                "with open(os.environ['CURL_LOG'], 'a') as log: log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "config = sys.stdin.read() if '--config' in sys.argv else ''\n"
+                "with open(os.environ['CURL_LOG'], 'a') as log: log.write(json.dumps({'args': sys.argv[1:], 'config': config}) + '\\n')\n"
                 "if '/api/tags' in sys.argv[-1]: print('{\\\"models\\\":[]}')\n"
                 "elif '/health' in sys.argv[-1]: print('{\\\"ok\\\":true}')\n"
                 "elif '/v1/analyze' in sys.argv[-1]:\n"
@@ -53,24 +54,34 @@ class SmokeLocalAuthTests(unittest.TestCase):
                 check=False,
             )
             calls = [json.loads(line) for line in curl_log.read_text().splitlines()]
-            return result, calls
+            return result, [call['args'] for call in calls], [call['config'] for call in calls]
 
     def test_configured_token_is_sent_only_as_analyze_bearer_header(self):
         token = "smoke-test-secret"
-        result, calls = self.run_smoke(token)
+        result, calls, configs = self.run_smoke(token)
         self.assertEqual(result.returncode, 0, result.stderr)
-        requests = [call for call in calls if call[-1].endswith("/v1/analyze")]
+        requests = [(args, config) for args, config in zip(calls, configs) if args[-1].endswith("/v1/analyze")]
         self.assertEqual(len(requests), 3)
-        for request in requests:
-            self.assertIn("Authorization: Bearer smoke-test-secret", request)
+        for args, config in requests:
+            self.assertNotIn(token, " ".join(args))
+            self.assertIn('header = "Authorization: Bearer smoke-test-secret"', config)
         self.assertNotIn(token, result.stdout + result.stderr)
 
+    def test_unsafe_token_is_rejected_without_echoing_it(self):
+        token = 'unsafe"\\token'
+        result, calls, _ = self.run_smoke(token)
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertNotIn("unsafe", result.stdout + result.stderr)
+        self.assertFalse(any(call[-1].endswith("/v1/analyze") for call in calls))
+
     def test_no_token_keeps_analyze_request_unauthenticated(self):
-        result, calls = self.run_smoke(None)
+        result, calls, configs = self.run_smoke(None)
         self.assertEqual(result.returncode, 0, result.stderr)
         requests = [call for call in calls if call[-1].endswith("/v1/analyze")]
         self.assertEqual(len(requests), 3)
         self.assertFalse(any("Authorization:" in arg for request in requests for arg in request))
+        self.assertFalse(any("--config" in request for request in requests))
 
 
 if __name__ == "__main__":
