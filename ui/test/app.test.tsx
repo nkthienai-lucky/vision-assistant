@@ -44,19 +44,6 @@ afterEach(() => {
 });
 
 describe("App host trust enforcement", () => {
-  it("refuses a remote edge URL before any request carries the bearer token", async () => {
-    render(<App />);
-    const fetch = stubFetch({ job_id: "j", status: "created", version: 1 });
-    setInput("Edge URL (Worker)", "https://evil.example");
-
-    fireEvent.click(screen.getByRole("button", { name: "Tạo job demo mẫu" }));
-
-    await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("untrusted_edge_host");
-    });
-    expect(fetch).not.toHaveBeenCalled();
-  });
-
   it("explains the actual loopback proxy target instead of offering a nonfunctional URL setting", async () => {
     render(<App />);
     const fetch = stubFetch(VALID_RESULT);
@@ -109,5 +96,54 @@ describe("App host trust enforcement", () => {
     expect(screen.queryByText("Kết quả local")).toBeNull();
     expect(screen.queryByText("ABC")).toBeNull();
     expect(screen.queryByText("1.250.000 VND")).toBeNull();
+  });
+});
+
+function stubDemo(status: unknown, analyze: unknown, analyzeOk = true) {
+  const fetch = vi.fn(async (url: string) =>
+    url === "/v1/demo/status"
+      ? ({ ok: true, json: async () => status } as Response)
+      : ({ ok: analyzeOk, json: async () => analyze } as Response),
+  );
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+describe("public demo tab", () => {
+  it("sends only a sample id to the same-origin demo endpoint, with no credentials", async () => {
+    const fetch = stubDemo({ configured: true, ready: true }, { ...VALID_RESULT, verification: "not_verified" });
+    render(<App />);
+
+    await waitFor(() => expect(screen.getByText("GPU sẵn sàng.")).toBeTruthy());
+    expect(screen.queryByLabelText("Edge API token (chỉ giữ trong bộ nhớ)")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Chạy trích xuất" }));
+
+    await waitFor(() => expect(screen.getByText("Kết quả demo")).toBeTruthy());
+    expect(screen.getByText("ABC")).toBeTruthy();
+    const call = fetch.mock.calls.find(([url]) => url === "/v1/demo/analyze") as unknown as [string, RequestInit];
+    expect(JSON.parse(String(call[1].body))).toEqual({ sample_id: "invoice-clean", verify: false });
+    expect(JSON.stringify(call[1].headers)).not.toContain("authorization");
+  });
+
+  it("tells the visitor the GPU is starting", async () => {
+    stubDemo({ configured: true, ready: false }, VALID_RESULT);
+    render(<App />);
+    await waitFor(() => expect(screen.getByText(/GPU đang khởi động/)).toBeTruthy());
+  });
+
+  it("explains rate limits in Vietnamese", async () => {
+    stubDemo({ configured: true, ready: true }, { error: "rate_limited" }, false);
+    render(<App />);
+    await waitFor(() => expect(screen.getByText("GPU sẵn sàng.")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Chạy trích xuất" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Đợi khoảng 1 phút"));
+  });
+
+  it("disables the run button when the demo is not configured", async () => {
+    stubDemo({ configured: false, ready: false }, VALID_RESULT);
+    render(<App />);
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Chạy trích xuất" }) as HTMLButtonElement).disabled).toBe(true),
+    );
   });
 });

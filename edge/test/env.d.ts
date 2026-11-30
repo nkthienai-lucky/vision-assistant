@@ -1,5 +1,9 @@
-import type { Env } from "../src/types";
+import type { Env, JobMessage } from "../src/types";
 
 declare module "cloudflare:test" {
-  interface ProvidedEnv extends Env {}
+  // The test config binds the full private stack.
+  interface ProvidedEnv extends Env {
+    UPLOADS: R2Bucket;
+    JOB_QUEUE: Queue<JobMessage>;
+  }
 }

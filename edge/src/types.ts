@@ -33,8 +33,9 @@ export interface JobMessage {
 
 export interface Env {
   DB: D1Database;
-  JOB_QUEUE: Queue<JobMessage>;
-  UPLOADS: R2Bucket;
+  /** Absent in the public demo deployment, which has no private job path. */
+  JOB_QUEUE?: Queue<JobMessage>;
+  UPLOADS?: R2Bucket;
   R2_ACCOUNT_ID: string;
   R2_ACCESS_KEY_ID: string;
   R2_SECRET_ACCESS_KEY: string;
@@ -42,4 +43,11 @@ export interface Env {
   EDGE_API_TOKEN: string;
   ALLOWED_ORIGIN?: string;
   TEST_MIGRATIONS?: D1Migration[];
+  /** Static UI and demo samples (Workers assets). */
+  ASSETS?: Fetcher;
+  /** Modal gateway base URL and its bearer token (secret); demo is off without both. */
+  DEMO_GATEWAY_URL?: string;
+  DEMO_GATEWAY_TOKEN?: string;
+  DEMO_DAILY_LIMIT?: string;
+  DEMO_RATE_LIMITER?: RateLimit;
 }

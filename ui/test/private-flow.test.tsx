@@ -12,6 +12,11 @@ const VALID_RESULT = {
   structured: { supplier_name: "ABC" },
 };
 
+/** Calls to the private proxy only; the demo tab's GPU status probe is ignored. */
+function privateCalls(fetch: { mock: { calls: any[][] } }): any[][] {
+  return fetch.mock.calls.filter(([url]) => url === "/api/private/analyze");
+}
+
 function selectPrivateFile(file: File) {
   fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
   fireEvent.change(screen.getByLabelText("Tệp ảnh (PNG, JPEG, WEBP)"), {
@@ -39,7 +44,7 @@ describe("private analysis flow", () => {
 
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("25 MiB"));
     expect(arrayBuffer).not.toHaveBeenCalled();
-    expect(fetch).not.toHaveBeenCalled();
+    expect(privateCalls(fetch)).toHaveLength(0);
   });
 
   it("sends private requests through same-origin dev proxy without a browser bearer token", async () => {
@@ -63,7 +68,7 @@ describe("private analysis flow", () => {
       "/api/private/analyze",
       expect.objectContaining({ method: "POST" }),
     );
-    expect(fetch.mock.calls[0][1].headers).not.toHaveProperty("authorization");
+    expect(privateCalls(fetch)[0][1].headers).not.toHaveProperty("authorization");
   });
 
   it("marks private analysis unsupported when no dev proxy is available", () => {
@@ -91,7 +96,7 @@ function pngFile(name = "doc.png") {
 }
 
 function sentBody(fetch: ReturnType<typeof vi.fn>) {
-  return JSON.parse(fetch.mock.calls[0][1].body as string);
+  return JSON.parse(privateCalls(fetch)[0][1].body as string);
 }
 
 describe("private analysis options", () => {
@@ -102,7 +107,7 @@ describe("private analysis options", () => {
     fireEvent.change(screen.getByLabelText("Loại chứng từ"), { target: { value: "receipt_v1" } });
     selectPrivateFile(pngFile());
 
-    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    await waitFor(() => expect(privateCalls(fetch).length).toBeGreaterThan(0));
     expect(sentBody(fetch).schema_id).toBe("receipt_v1");
     expect(sentBody(fetch).verify).toBe(false);
   });
@@ -157,7 +162,7 @@ describe("private analysis usability", () => {
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain("Chỉ nhận ảnh PNG, JPEG hoặc WEBP"),
     );
-    expect(fetch).not.toHaveBeenCalled();
+    expect(privateCalls(fetch)).toHaveLength(0);
   });
 
   it("tells the user analysis is running and may take a while", async () => {
@@ -176,7 +181,9 @@ describe("private analysis usability", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
     expect(screen.queryByLabelText("Edge URL (Worker)")).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: "Demo mẫu" }));
-    expect(screen.getByLabelText("Edge URL (Worker)")).toBeTruthy();
+    // The public demo needs no edge settings at all.
+    expect(screen.queryByLabelText("Edge URL (Worker)")).toBeNull();
+    expect(screen.getByLabelText("Ảnh mẫu")).toBeTruthy();
   });
 
   it("shows latency in seconds", async () => {

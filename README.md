@@ -4,9 +4,14 @@ Single-user portfolio project: nhận **ảnh** hoá đơn, trích xuất JSON c
 kiểm chứng bằng luật deterministic, và so sánh chất lượng giữa các provider.
 PDF chưa được nối vào pipeline (xem Hạn chế).
 
+**Demo công khai:** https://vision-assistant-demo.khackho01125.workers.dev
+(chỉ ảnh mẫu tổng hợp; GPU khởi động khi có người mở trang, lần đầu sau khi nghỉ
+mất khoảng 1–2 phút).
+
 - **Control plane:** Rust + Axum (private, mặc định loopback, chỉ ra ngoài qua Tunnel).
 - **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
-- **Inference:** Ollama / llama-server (local), Modal GPU (demo công khai).
+- **Inference:** Ollama / llama-server (local); demo công khai chạy **cùng gateway
+  Rust + Ollama + gemma4:e4b** trong container Modal GPU (`modal/gateway_app.py`).
 - **Pipeline v2:** VLM (`gemma4:e4b`) đọc thẳng ảnh đã chuẩn hoá → JSON theo schema
   (grammar ép đủ khoá) → validator. Tuỳ chọn `verify`: OCR (`glm-ocr`) đối chiếu
   từng trường để bắt mâu thuẫn.
@@ -25,7 +30,9 @@ Browser (ui/) ──► Worker (edge/) ──► D1 (job state) ──► Queue 
                                         └─► validator schema v1 + luật nghiệp vụ
                                                └─► [verify=true] OCR glm-ocr → đối chiếu
                                                     tổng tiền / MST / ngày / tên / tiền tệ
-                              Modal GPU (demo mẫu, chưa nối queue)
+Demo công khai (sample-only):
+Browser ──► Worker vision-assistant-demo (UI tĩnh + /v1/demo/*)
+               └─► Modal GPU container: gateway Rust + Ollama (gemma4 + glm-ocr)
 ```
 
 Hai control plane không được cùng public: Worker là entrypoint duy nhất. Axum
@@ -140,35 +147,58 @@ python3 -I scripts/tests/test_smoke_local.py
 bash -n scripts/smoke_local.sh
 ```
 
-## Chạy demo Modal (GPU online) — CHƯA SẴN SÀNG
+## Demo công khai (Cloudflare Worker + Modal GPU)
 
-**Không dùng được làm demo công khai:** chưa có Queue consumer gọi Modal, job
-demo dừng ở `created` và `/v1/providers` báo `demo_ready: false`. Các lệnh dưới
-đây chỉ để deploy thử nghiệm inference endpoint, không phải luồng demo end-to-end.
+URL: https://vision-assistant-demo.khackho01125.workers.dev
 
-Demo công khai **chỉ dùng ảnh mẫu không nhạy cảm**; UI hiển thị badge
-“Sample demo — no private uploads”. Mỗi lần nội dung đi tới provider từ xa
-dưới chế độ đồng ý (`cloud_assisted` / `explicit_consent`) phát một audit event
-**không chứa nội dung**: provider, model, timestamp, privacy_mode, consent=true
-— không có ảnh, text, prompt hay URL.
+- **Chỉ ảnh mẫu:** trình duyệt gửi `sample_id` (6 ảnh tổng hợp trong
+  `ui/public/samples/`); Worker tự đọc bytes từ static assets của nó, nên không có
+  nội dung nào của khách tới GPU. Không có ô upload ở tab demo.
+- **Cùng pipeline với local:** container Modal chạy đúng binary gateway Rust
+  (build từ `src/`) và Ollama 0.40.14 với `gemma4:e4b` + `glm-ocr:latest` nằm sẵn
+  trong image. Gateway bắt buộc bearer token; chỉ Worker giữ token (secret
+  `DEMO_GATEWAY_TOKEN`), trình duyệt không bao giờ thấy.
+- **Giới hạn chi phí:** tối đa 1 container GPU (`max_containers=1`), tự tắt sau
+  2 phút rảnh; 6 lượt/phút mỗi IP (Rate Limiting binding); 300 lượt/ngày toàn cục
+  (bảng `demo_usage` trong D1). GPU: L4 → A10G → T4, cái nào còn chỗ.
+- **Khởi động:** mở tab demo gọi `GET /v1/demo/status` để đánh thức GPU; UI báo
+  “GPU đang khởi động” và hỏi lại mỗi 5 s.
+
+Đo thật qua URL công khai (2026-11-30):
+
+| Trường hợp | Thời gian người dùng chờ |
+|---|---|
+| Container lạnh: `/health` lên | 18 s |
+| Lượt phân tích đầu tiên (nạp weights từ image) | ~110 s |
+| GPU đã nóng, biên lai | 4–6 s |
+| GPU đã nóng, hoá đơn chụp nghiêng | 10–12 s |
+| GPU đã nóng, hoá đơn + verify OCR | 15–19 s |
+
+Thỉnh thoảng một request bị giữ ở proxy Modal lâu hơn (đã gặp 24 s, và
+100–145 s ngay sau khi deploy lại); Worker trả lỗi rõ ràng, không treo vô hạn
+(timeout 280 s).
+
+Deploy lại:
 
 ```bash
-export MODAL_TOKEN_ID=...          # từ Modal dashboard
-export MODAL_TOKEN_SECRET=...
-export MODAL_VLM_MODEL=<model id>  # bắt buộc, không có default trong code
-export MODAL_DEMO_TOKEN=<bearer>   # token cho endpoint demo
+# 1. GPU backend (cần `modal token` đã đăng nhập). Secret chứa GATEWAY_AUTH_TOKEN.
+modal secret create vision-gateway-demo --from-json <file chứa {"GATEWAY_AUTH_TOKEN": "..."}>
+modal deploy modal/gateway_app.py
 
-modal deploy modal/modal_app.py
-# hoặc chạy trọn gói: deploy + secret + gọi thử
-bash scripts/smoke_modal.sh
+# 2. UI + Worker (cần `wrangler login`)
+cd ui && npm run build && cd ../edge
+npx wrangler d1 migrations apply vision-assistant-demo-db --env demo --remote
+npx wrangler secret put DEMO_GATEWAY_URL --env demo     # URL Modal in ra ở bước 1
+npx wrangler secret put DEMO_GATEWAY_TOKEN --env demo   # cùng token với bước 1
+npx wrangler deploy --env demo
 ```
 
-Gateway trỏ tới endpoint đã deploy:
+Mỗi lần nội dung đi tới provider từ xa dưới chế độ đồng ý (`cloud_assisted` /
+`explicit_consent`) phát một audit event **không chứa nội dung**: provider,
+model, timestamp, privacy_mode, consent=true — không có ảnh, text, prompt hay URL.
 
-```bash
-export MODAL_BASE_URL=https://<workspace>--vision-assistant-vlm-analyze.modal.run
-export MODAL_VLM_MODEL=<model id>
-```
+`modal/modal_app.py` (endpoint transformers cũ) vẫn còn để thử nghiệm, nhưng
+demo công khai không dùng nó.
 
 ## Privacy modes
 
@@ -216,7 +246,9 @@ Warning chỉ nêu tên field, không chứa giá trị. File schema:
 | `POST /v1/uploads` | Trả presigned PUT (TTL ≤ 15 phút, ký `Content-Type`, key do server sinh `tenant/owner/<job>/upload`) |
 | `POST /v1/jobs` | Tạo job, idempotent theo `Idempotency-Key`; chỉ job có `artifact_uri` mới được đánh `queued` và gửi queue message (chỉ id) |
 | `GET /v1/jobs/:id` | Trạng thái + version (CAS) |
-| `GET /v1/providers` | Danh sách provider cho phép; `demo_provider: modal`, `demo_ready: false` cho tới khi có consumer |
+| `GET /v1/providers` | Danh sách provider cho phép; `demo_ready` = demo đã cấu hình gateway |
+| `GET /v1/demo/status` | Public: `{configured, ready}`; đồng thời đánh thức GPU |
+| `POST /v1/demo/analyze` | Public: `{sample_id, verify}` → kết quả gateway; rate limit theo IP + trần theo ngày |
 | `GET /v1/health` | Public health check |
 
 ```bash
@@ -320,8 +352,9 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
   (2.9 GB), nên mỗi request verify phải đổi model hai lần.
 - **PDF chưa nối:** `pipeline/pdf.rs` có helper text-layer nhưng `validate_and_decode`
   trả lỗi rõ ràng `PdfNotWired`; UI chỉ nhận ảnh.
-- **Demo chưa chạy inference:** chưa có Queue consumer gọi Modal; job demo dừng ở
-  `created` và `/v1/providers` báo `demo_ready: false`.
+- **Demo chỉ là ảnh mẫu:** demo công khai không nhận ảnh của khách. Luồng job
+  riêng tư qua R2 + Queue vẫn chưa có consumer và không được deploy (R2 chưa bật
+  trên tài khoản); deployment demo trả `503 private_jobs_unavailable` cho các route đó.
 - **Không token streaming:** SSE phát một `delta` chứa toàn bộ câu trả lời.
 - **JSON bytes contract:** ảnh gửi dạng mảng số trong JSON, nên body limit là
   128 MiB (tương đương ảnh 25 MiB sau giải mã). Base64/multipart sẽ rẻ hơn.
@@ -332,10 +365,10 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
   coexist với model khác. Admission fail-closed. Đặt `OLLAMA_MAX_LOADED_MODELS=1`
   và `OLLAMA_NUM_PARALLEL=1` để Ollama không giữ nhiều model/request cùng lúc (xem
   `.env.example`).
-- **Modal cold start:** vài chục giây cho lần gọi đầu; timeout 600s.
+- **Modal cold start:** ~18 s để container lên, ~110 s cho lượt phân tích đầu
+  (nạp 6.6 GB weights); sau đó 4–19 s. GPU tự tắt sau 2 phút rảnh.
 - **Dấu tiếng Việt:** rủi ro cao nhất ở tiền và ngày; `diacritic_error_rate`
   tồn tại để đo đúng lỗi này.
-- **Edge chưa deploy:** Worker có test + dry-run bundle, nhưng Static Assets
-  chưa được nối vào `wrangler.jsonc` (build UI trước khi thêm binding `ASSETS`).
-- **Queue consumer chưa có:** message mang id, consumer sẽ gọi gateway qua Tunnel.
+- **Queue consumer chưa có:** message mang id; chỉ cần cho luồng upload riêng
+  tư, không cần cho demo mẫu.
 - **Clippy có thể bị skip** nếu toolchain chưa cài component.

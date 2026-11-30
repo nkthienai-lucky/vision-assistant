@@ -29,5 +29,40 @@
     "R2_ACCOUNT_ID": "local-account",
     "R2_BUCKET_NAME": "vision-assistant-uploads",
     "ALLOWED_ORIGIN": "http://localhost:5173"
+  },
+  // Public sample-only demo: `wrangler deploy --env demo`. Serves the built UI
+  // (ui/dist) and /v1/demo/* only; no R2 or Queue, so the private job routes
+  // answer 503. Secrets: DEMO_GATEWAY_URL, DEMO_GATEWAY_TOKEN (wrangler secret
+  // put --env demo). The D1 id below is the real demo database (not secret).
+  "env": {
+    "demo": {
+      "name": "vision-assistant-demo",
+      "observability": { "enabled": true },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "vision-assistant-demo-db",
+          "database_id": "ae0ba237-2f6a-4b3c-97c8-26209f17c2b2",
+          "migrations_dir": "migrations"
+        }
+      ],
+      "assets": {
+        "directory": "../ui/dist",
+        "binding": "ASSETS",
+        "run_worker_first": ["/v1/*"],
+        "not_found_handling": "single-page-application"
+      },
+      "ratelimits": [
+        // Per visitor IP: 6 demo runs per minute.
+        { "name": "DEMO_RATE_LIMITER", "namespace_id": "4101", "simple": { "limit": 6, "period": 60 } }
+      ],
+      "vars": {
+        "R2_ACCOUNT_ID": "unused",
+        "R2_BUCKET_NAME": "unused",
+        "ALLOWED_ORIGIN": "",
+        // Global cap on GPU runs per UTC day.
+        "DEMO_DAILY_LIMIT": "300"
+      }
+    }
   }
 }

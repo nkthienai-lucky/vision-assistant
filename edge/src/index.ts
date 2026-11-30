@@ -2,6 +2,7 @@ import type { Env, JobMessage, JobRow } from "./types";
 import { getJob, insertJob } from "./jobs";
 import { canUpload, createJob, type PrivacyMode } from "./policy";
 import { createUploadKey, presignPut } from "./storage";
+import { demoAnalyze, demoConfigured, demoStatus } from "./demo";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -68,6 +69,7 @@ function validContentType(value: unknown): value is string {
 }
 
 async function createUpload(request: Request, env: Env): Promise<Response> {
+  if (!env.UPLOADS) return json({ error: "private_jobs_unavailable" }, 503);
   const input = await readJson(request);
   if (!input) return json({ error: "invalid_request" }, 400);
   const mode = privacyMode(input.privacy_mode);
@@ -91,6 +93,7 @@ async function createUpload(request: Request, env: Env): Promise<Response> {
 }
 
 async function createAnalysisJob(request: Request, env: Env): Promise<Response> {
+  if (!env.UPLOADS || !env.JOB_QUEUE) return json({ error: "private_jobs_unavailable" }, 503);
   const input = await readJson(request);
   if (!input) return json({ error: "invalid_request" }, 400);
   const mode = privacyMode(input.privacy_mode);
@@ -179,6 +182,9 @@ const worker = {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
     const url = new URL(request.url);
     if (url.pathname === "/v1/health" && request.method === "GET") return json({ status: "ok" }, 200, headers);
+    // Public, sample-only demo: no visitor content, rate limited, token stays server-side.
+    if (url.pathname === "/v1/demo/status" && request.method === "GET") return demoStatus(env);
+    if (url.pathname === "/v1/demo/analyze" && request.method === "POST") return demoAnalyze(request, env);
     if (!authorized(request, env)) return json({ error: "unauthorized" }, 401, headers);
 
     if (url.pathname === "/v1/uploads" && request.method === "POST") {
@@ -192,8 +198,8 @@ const worker = {
         {
           providers: ["modal", "ollama", "llama_cpp"],
           demo_provider: "modal",
-          // No Queue consumer calls the Modal demo yet; the UI must not imply it does.
-          demo_ready: false,
+          // The demo runs synchronously via /v1/demo/analyze; the job queue has no consumer.
+          demo_ready: demoConfigured(env),
         },
         200,
         headers,

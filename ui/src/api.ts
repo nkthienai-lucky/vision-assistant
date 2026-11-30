@@ -5,12 +5,14 @@ export interface SampleImage {
   src: string;
 }
 
-/** Demo tab may only send these non-sensitive samples. */
+/** Demo tab may only send these synthetic samples; ids match edge/src/demo.ts. */
 export const SAMPLE_IMAGES: SampleImage[] = [
-  { id: "receipt-sample-01", label: "Hoá đơn mẫu 01", src: "/samples/receipt-01.png" },
-  { id: "receipt-sample-02", label: "Hoá đơn mẫu 02", src: "/samples/receipt-02.png" },
-  { id: "receipt-sample-03", label: "Hoá đơn mẫu 03", src: "/samples/receipt-03.png" },
-  { id: "receipt-sample-04", label: "Hoá đơn mẫu 04", src: "/samples/receipt-04.png" },
+  { id: "invoice-clean", label: "Hoá đơn GTGT — bản in rõ", src: "/samples/invoice-01.png" },
+  { id: "invoice-phone", label: "Hoá đơn GTGT — chụp nghiêng bằng điện thoại", src: "/samples/invoice-10.jpg" },
+  { id: "invoice-mismatch", label: "Hoá đơn GTGT — tổng tiền không khớp", src: "/samples/invoice-11.jpg" },
+  { id: "receipt-05", label: "Biên lai bán lẻ 1", src: "/samples/receipt-05.png" },
+  { id: "receipt-06", label: "Biên lai bán lẻ 2", src: "/samples/receipt-06.png" },
+  { id: "receipt-small-text", label: "Biên lai chữ nhỏ, bảng 4 cột", src: "/samples/receipt-01.png" },
 ];
 
 export type PrivacyMode =
@@ -178,6 +180,45 @@ export class GatewayClient {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(buildPrivateAnalyzeRequest(input)),
+      });
+    } catch {
+      throw new Error("gateway_unreachable");
+    }
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+      const code =
+        payload !== null &&
+        typeof payload === "object" &&
+        typeof (payload as { error?: unknown }).error === "string"
+          ? (payload as { error: string }).error
+          : "request_failed";
+      throw new Error(code);
+    }
+    return parseGatewayResult(payload);
+  }
+}
+
+export type DemoReadiness = "ready" | "booting" | "unavailable";
+
+/** Same-origin public demo on the Worker; it holds no credentials at all. */
+export class DemoClient {
+  async status(): Promise<DemoReadiness> {
+    const response = await fetch("/v1/demo/status", { cache: "no-store" });
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok || payload === null || typeof payload !== "object") return "unavailable";
+    const body = payload as { ready?: unknown; configured?: unknown };
+    if (body.configured !== true) return "unavailable";
+    return body.ready === true ? "ready" : "booting";
+  }
+
+  async analyze(sampleId: string, verify: boolean): Promise<GatewayResult> {
+    if (!isSampleImageId(sampleId)) throw new Error("unknown_sample");
+    let response: Response;
+    try {
+      response = await fetch("/v1/demo/analyze", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sample_id: sampleId, verify }),
       });
     } catch {
       throw new Error("gateway_unreachable");

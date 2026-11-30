@@ -1,12 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  EdgeClient,
+  DemoClient,
   GatewayClient,
   SAMPLE_IMAGES,
-  checkEdgeTrust,
-  demoJobAllowed,
   privateFlowSupported,
-  type JobStatus,
+  type DemoReadiness,
   type Verification,
 } from "./api";
 import {
@@ -34,15 +32,17 @@ interface LocalResult {
 
 type SchemaId = "invoice_v1" | "receipt_v1";
 
+/** How often the demo tab re-checks a booting GPU, and for how long. */
+const STATUS_POLL_MS = 5_000;
+const STATUS_POLL_LIMIT = 60;
+
 export default function App() {
   const [tab, setTab] = useState<Tab>("demo");
-  const [edgeUrl, setEdgeUrl] = useState("/");
-  const [token, setToken] = useState("");
   const [sampleId, setSampleId] = useState(SAMPLE_IMAGES[0].id);
   const [file, setFile] = useState<File | null>(null);
   const [schemaId, setSchemaId] = useState<SchemaId>("invoice_v1");
   const [verify, setVerify] = useState(false);
-  const [job, setJob] = useState<JobStatus | null>(null);
+  const [readiness, setReadiness] = useState<DemoReadiness | "checking">("checking");
   const [result, setResult] = useState<LocalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -51,38 +51,60 @@ export default function App() {
   function switchTab(next: Tab) {
     if (next !== tab) {
       setResult(null);
-      setJob(null);
       setError(null);
       setTab(next);
     }
   }
 
-  const edgeTrust = useMemo(() => checkEdgeTrust(edgeUrl, window.location.href), [edgeUrl]);
-  const edge = useMemo(
-    () => new EdgeClient(edgeTrust.url, token),
-    [edgeTrust, token],
-  );
+  const demo = useMemo(() => new DemoClient(), []);
   const gateway = useMemo(() => new GatewayClient(), []);
   const privateSupported = privateFlowSupported(!import.meta.env.PROD);
+
+  // Opening the demo tab wakes the cloud GPU; poll until it answers.
+  useEffect(() => {
+    if (tab !== "demo") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let attempts = 0;
+    const check = async () => {
+      let state: DemoReadiness;
+      try {
+        state = await demo.status();
+      } catch {
+        state = "unavailable";
+      }
+      if (cancelled) return;
+      setReadiness(state);
+      attempts += 1;
+      if (state === "booting" && attempts < STATUS_POLL_LIMIT) {
+        timer = setTimeout(check, STATUS_POLL_MS);
+      }
+    };
+    void check();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [tab, demo]);
 
   async function runDemo() {
     if (busy) return;
     setError(null);
+    setResult(null);
     setBusy(true);
     try {
-      if (!edgeTrust.allowed) {
-        throw new Error(`Edge URL bị từ chối: ${edgeTrust.reason}. Token chỉ gửi tới cùng nguồn hoặc localhost.`);
-      }
-      if (!demoJobAllowed("explicit_consent", sampleId)) {
-        throw new Error("Chỉ ảnh mẫu trong danh sách mới được chạy demo.");
-      }
-      const created = await edge.createJob("explicit_consent", {
-        demo: true,
-        idempotencyKey: crypto.randomUUID(),
+      const response = await demo.analyze(sampleId, verify);
+      setReadiness("ready");
+      setResult({
+        model: response.model,
+        latency_ms: response.latency_ms,
+        needs_review: response.needs_review,
+        warnings: response.warnings ?? [],
+        structured: response.structured ?? null,
+        verification: response.verification,
       });
-      setJob({ ...created, artifact_uri: null, result_uri: null, demo: 1 });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "demo_failed");
+      setError(errorMessage(cause instanceof Error ? cause.message : "demo_failed"));
     } finally {
       setBusy(false);
     }
@@ -133,16 +155,6 @@ export default function App() {
     }
   }
 
-  async function refresh() {
-    if (!job || busy) return;
-    setError(null);
-    try {
-      setJob(await edge.job(job.job_id));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "refresh_failed");
-    }
-  }
-
   const badge = result
     ? reviewBadge(result.needs_review, result.warnings, result.verification)
     : null;
@@ -170,23 +182,16 @@ export default function App() {
       {tab === "demo" ? (
         <section className="panel">
           <p className="badge" role="note">
-            Sample demo — no private uploads
+            Demo mẫu — chỉ chạy trên ảnh tổng hợp có sẵn, không nhận ảnh của bạn. Ảnh được xử lý
+            trên GPU cloud (Modal) bằng cùng gateway và model với bản local.
           </p>
-          <div className="settings">
-            <label>
-              Edge URL (Worker)
-              <input value={edgeUrl} onChange={(event) => setEdgeUrl(event.target.value)} />
-            </label>
-            <label>
-              Edge API token (chỉ giữ trong bộ nhớ)
-              <input
-                type="password"
-                value={token}
-                autoComplete="off"
-                onChange={(event) => setToken(event.target.value)}
-              />
-            </label>
-          </div>
+          <p className={`badge ${readiness === "ready" ? "badge-info" : ""}`} role="status">
+            {readiness === "checking" && "Đang kiểm tra GPU…"}
+            {readiness === "booting" &&
+              "GPU đang khởi động (lần đầu sau khi nghỉ mất khoảng 1–2 phút). Bạn vẫn có thể bấm chạy; yêu cầu sẽ chờ GPU."}
+            {readiness === "ready" && "GPU sẵn sàng."}
+            {readiness === "unavailable" && "Demo GPU chưa được cấu hình ở máy chủ này."}
+          </p>
           <label>
             Ảnh mẫu
             <select value={sampleId} onChange={(event) => setSampleId(event.target.value)}>
@@ -197,16 +202,27 @@ export default function App() {
               ))}
             </select>
           </label>
-          <p className="muted">
-            Chỉ bốn ảnh mẫu công khai được gửi tới Modal GPU. Không tải tài liệu cá nhân ở tab này.
-          </p>
-          <button disabled={busy} onClick={runDemo}>
-            Tạo job demo mẫu
+          <img
+            className="sample-preview"
+            src={SAMPLE_IMAGES.find((sample) => sample.id === sampleId)?.src}
+            alt="Ảnh mẫu đã chọn"
+          />
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={verify}
+              onChange={(event) => setVerify(event.target.checked)}
+            />
+            Đối chiếu OCR (chậm hơn, kiểm tra từng trường với văn bản OCR)
+          </label>
+          <button disabled={busy || readiness === "unavailable"} onClick={runDemo}>
+            Chạy trích xuất
           </button>
-          <p className="muted">
-            Queue consumer chưa được nối, nên job demo dừng ở trạng thái “created” — chưa có
-            inference nào chạy.
-          </p>
+          {busy ? (
+            <p className="badge badge-info" role="status" aria-live="polite">
+              Đang phân tích… thường 10–30 giây; nếu GPU vừa khởi động có thể tới 2–3 phút.
+            </p>
+          ) : null}
         </section>
       ) : (
         <section className="panel">
@@ -262,9 +278,9 @@ export default function App() {
 
       {error ? <p className="error" role="alert">{error}</p> : null}
 
-      {tab === "private" && result && badge ? (
+      {result && badge ? (
         <section className="panel result">
-          <h2>Kết quả local</h2>
+          <h2>{tab === "private" ? "Kết quả local" : "Kết quả demo"}</h2>
           <p className={`badge ${badge.tone === "warn" ? "" : "badge-info"}`} role="status">
             {badge.label}
           </p>
@@ -299,20 +315,6 @@ export default function App() {
         </section>
       ) : null}
 
-      {tab === "demo" && job ? (
-        <section className="panel result">
-          <h2>Trạng thái job demo</h2>
-          <dl>
-            <dt>Mã</dt>
-            <dd>{job.job_id}</dd>
-            <dt>Trạng thái</dt>
-            <dd>{job.status}</dd>
-            <dt>Phiên bản</dt>
-            <dd>{job.version}</dd>
-          </dl>
-          <button disabled={busy} onClick={refresh}>Làm mới trạng thái</button>
-        </section>
-      ) : null}
     </main>
   );
 }
