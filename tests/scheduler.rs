@@ -187,7 +187,7 @@ mod idle_eviction {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use vision_assistant::adapters::outgoing::gpu::{
-        EvictingVramProbe, IdleModelEvictor, parse_ollama_ps_names,
+        EvictingVramProbe, IdleModelEvictor, owned_resident_models, parse_ollama_ps_names,
     };
     use vision_assistant::application::gpu_scheduler::{GpuProbe, GpuScheduler, MIN_FREE_VRAM_MIB};
 
@@ -284,5 +284,22 @@ mod idle_eviction {
             Vec::<String>::new()
         );
         assert!(parse_ollama_ps_names("not json").is_none());
+    }
+
+    #[test]
+    fn only_the_gateways_own_models_are_selected_for_eviction() {
+        // Another session shares this Ollama server; its models must survive.
+        let resident = vec![
+            "qwen3.5:9b".to_owned(),
+            "glm-ocr:latest".to_owned(),
+            "gemma4:e4b".to_owned(),
+            "qwen3-embedding:0.6b".to_owned(),
+        ];
+        let owned = vec!["glm-ocr".to_owned(), "gemma4:e4b".to_owned()];
+        assert_eq!(
+            owned_resident_models(&resident, &owned),
+            vec!["glm-ocr:latest", "gemma4:e4b"]
+        );
+        assert!(owned_resident_models(&["qwen3.5:9b".to_owned()], &owned).is_empty());
     }
 }

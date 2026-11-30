@@ -103,8 +103,9 @@ pub trait IdleModelEvictor: Send + Sync {
 /// Ollama keeps a model resident after a request (`keep_alive`). The pipeline
 /// alternates OCR and VLM models on one small GPU, so a resident model from
 /// the previous request would make every later preflight fail. The scheduler
-/// admits one GPU request at a time and this gateway is the only Ollama
-/// client, so a resident model is idle at admission and safe to unload. VRAM
+/// admits one GPU request at a time, so the gateway's own resident models are
+/// idle at admission and safe to unload; models loaded by other Ollama
+/// clients are never touched (see [`OllamaIdleEvictor`]). VRAM
 /// is always re-measured after eviction: Ollama's own `size_vram` is not
 /// reliable with the llama-server runner. A failed `nvidia-smi` probe (0 MiB)
 /// stays fail-closed, and a failed eviction keeps the first measurement.
@@ -152,18 +153,43 @@ pub fn parse_ollama_ps_names(body: &str) -> Option<Vec<String>> {
         .collect()
 }
 
-/// Unloads via `POST /api/generate {"model": .., "keep_alive": 0}` and waits
-/// until `/api/ps` is empty. Called from the scheduler's blocking probe
-/// thread, so it drives the async client on the current runtime.
+/// Ollama reports an untagged model as `<name>:latest`.
+fn canonical_model(name: &str) -> String {
+    if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("{name}:latest")
+    }
+}
+
+/// The resident models that belong to this gateway (its configured OCR/VLM
+/// models). Other clients may share the Ollama server; their models are
+/// never unloaded.
+pub fn owned_resident_models(resident: &[String], owned: &[String]) -> Vec<String> {
+    let owned: Vec<String> = owned.iter().map(|name| canonical_model(name)).collect();
+    resident
+        .iter()
+        .filter(|name| owned.contains(&canonical_model(name)))
+        .cloned()
+        .collect()
+}
+
+/// Unloads this gateway's own idle models via
+/// `POST /api/generate {"model": .., "keep_alive": 0}` and waits until they
+/// leave `/api/ps`. Models loaded by other clients are left alone. Called from
+/// the scheduler's blocking probe thread, so it drives the async client on the
+/// current runtime.
 pub struct OllamaIdleEvictor {
     base_url: String,
+    owned_models: Vec<String>,
     client: reqwest::Client,
 }
 
 impl OllamaIdleEvictor {
-    pub fn new(base_url: &str, client: reqwest::Client) -> Self {
+    pub fn new(base_url: &str, owned_models: Vec<String>, client: reqwest::Client) -> Self {
         Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
+            owned_models,
             client,
         }
     }
@@ -185,7 +211,7 @@ impl OllamaIdleEvictor {
     }
 
     async fn evict(&self) -> io::Result<usize> {
-        let models = self.resident().await?;
+        let models = owned_resident_models(&self.resident().await?, &self.owned_models);
         for model in &models {
             self.client
                 .post(format!("{}/api/generate", self.base_url))
@@ -197,7 +223,7 @@ impl OllamaIdleEvictor {
                 .map_err(io::Error::other)?;
         }
         for _ in 0..20 {
-            if self.resident().await?.is_empty() {
+            if owned_resident_models(&self.resident().await?, &models).is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;

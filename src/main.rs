@@ -52,6 +52,7 @@ async fn main() {
         .timeout(std::time::Duration::from_secs(180))
         .build()
         .expect("failed to build the HTTP client");
+    let owned_models = vec![ocr_model.clone(), vlm_model.clone()];
     let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, client.clone());
     let vlm = OllamaProvider::new(config.ollama_base_url.clone(), vlm_model, client.clone());
     let pipeline = ExtractionPipeline::new(
@@ -67,7 +68,7 @@ async fn main() {
     } else {
         Arc::new(EvictingVramProbe::new(
             NvidiaSmiProbe::new(),
-            OllamaIdleEvictor::new(&config.ollama_base_url, client.clone()),
+            OllamaIdleEvictor::new(&config.ollama_base_url, owned_models, client.clone()),
         ))
     };
     let scheduler = GpuScheduler::with_probe(1, probe);
