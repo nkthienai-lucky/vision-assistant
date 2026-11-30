@@ -633,3 +633,55 @@ async fn uncorroborated_supplier_name_is_flagged() {
         response.warnings
     );
 }
+
+#[tokio::test]
+async fn vietnamese_currency_markers_corroborate_vnd() {
+    // Vietnamese documents rarely print "VND": they use đ, ₫, VNĐ or "đồng".
+    for ocr in [
+        "Công ty ABC\nNgày 26/11/2026\nTổng cộng: 1.250.000đ",
+        "Công ty ABC\nNgày 26/11/2026\nTổng cộng: 1.250.000 đ",
+        "Công ty ABC\nNgày 26/11/2026\nTổng cộng: 1.250.000 ₫",
+        "Công ty ABC\nNgày 26/11/2026\nTổng cộng (VNĐ): 1.250.000",
+        "Công ty ABC\nNgày 26/11/2026\n1.250.000\nMột triệu hai trăm năm mươi nghìn đồng",
+    ] {
+        let warnings = extraction_warnings(ocr, "VND").await;
+        assert!(
+            !warnings.iter().any(|w| w.starts_with("currency")),
+            "{ocr:?}: {warnings:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn words_containing_d_stroke_do_not_corroborate_vnd() {
+    // "Hóa đơn" and "Đơn giá" contain đ but say nothing about the currency.
+    let warnings = extraction_warnings(
+        "HÓA ĐƠN\nCông ty ABC\nNgày 26/11/2026\nĐơn giá 1.250.000",
+        "VND",
+    )
+    .await;
+    assert!(
+        warnings.iter().any(|w| w.starts_with("currency")),
+        "{warnings:?}"
+    );
+
+    let usd = extraction_warnings("Công ty ABC\nNgày 26/11/2026\n1.250.000 đồng", "USD").await;
+    assert!(usd.iter().any(|w| w.starts_with("currency")), "{usd:?}");
+}
+
+async fn extraction_warnings(ocr_text: &str, currency: &str) -> Vec<String> {
+    invoice_pipeline(
+        ocr_text,
+        json!({
+            "document_type": "invoice_vn",
+            "supplier_name": "Công ty ABC",
+            "issue_date": "26/11/2026",
+            "total_amount": 1_250_000,
+            "currency": currency
+        }),
+    )
+    .run(schema_request())
+    .await
+    .expect("pipeline ok")
+    .warnings
+}

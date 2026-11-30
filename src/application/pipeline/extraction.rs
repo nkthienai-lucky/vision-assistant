@@ -212,7 +212,7 @@ fn corroborate_critical_fields(
         flag("issue_date");
     }
     if let Some(currency) = &document.currency
-        && !haystack.contains(&currency.to_lowercase())
+        && !currency_in_text(&haystack, currency)
     {
         flag("currency");
     }
@@ -222,6 +222,34 @@ fn corroborate_critical_fields(
             flag("supplier_name");
         }
     }
+}
+
+/// Whether lowercased OCR text names `currency`. Vietnamese documents mark VND
+/// as "vnd", "vnđ", "₫", "đồng" or a bare "đ" right after an amount; a "đ"
+/// inside a word ("hóa đơn", "đơn giá") is not a currency marker.
+fn currency_in_text(haystack: &str, currency: &str) -> bool {
+    let code = currency.to_lowercase();
+    if haystack.contains(&code) {
+        return true;
+    }
+    if code != "vnd" {
+        return false;
+    }
+    if ["vnđ", "₫", "đồng"]
+        .iter()
+        .any(|marker| haystack.contains(marker))
+    {
+        return true;
+    }
+    let chars: Vec<char> = haystack.chars().collect();
+    chars.iter().enumerate().any(|(index, &character)| {
+        if character != 'đ' {
+            return false;
+        }
+        let before = chars[..index].iter().rev().find(|c| **c != ' ');
+        let after = chars.get(index + 1);
+        before.is_some_and(char::is_ascii_digit) && !after.is_some_and(|c| c.is_alphabetic())
+    })
 }
 
 /// OCR number tokens: maximal runs of digits and grouping/decimal separators.
