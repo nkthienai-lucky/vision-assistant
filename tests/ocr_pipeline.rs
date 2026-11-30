@@ -721,20 +721,28 @@ async fn vietnamese_currency_markers_corroborate_vnd() {
 }
 
 #[tokio::test]
-async fn words_containing_d_stroke_do_not_corroborate_vnd() {
-    // "Hóa đơn" and "Đơn giá" contain đ but say nothing about the currency.
-    let warnings = extraction_warnings(
+async fn currency_is_flagged_only_when_the_ocr_shows_a_different_one() {
+    // Receipts often print no currency at all, and "đồng" may be misread by
+    // OCR; absence is not a contradiction. A different currency is.
+    let silent = extraction_warnings(
         "HÓA ĐƠN\nCông ty ABC\nNgày 26/11/2026\nĐơn giá 1.250.000",
         "VND",
     )
     .await;
     assert!(
-        warnings.iter().any(|w| w.starts_with("currency")),
-        "{warnings:?}"
+        !silent.iter().any(|w| w.starts_with("currency")),
+        "{silent:?}"
     );
 
     let usd = extraction_warnings("Công ty ABC\nNgày 26/11/2026\n1.250.000 đồng", "USD").await;
     assert!(usd.iter().any(|w| w.starts_with("currency")), "{usd:?}");
+
+    let dollars =
+        extraction_warnings("Công ty ABC\nNgày 26/11/2026\nTotal $1,250,000", "VND").await;
+    assert!(
+        dollars.iter().any(|w| w.starts_with("currency")),
+        "{dollars:?}"
+    );
 }
 
 async fn extraction_warnings(ocr_text: &str, currency: &str) -> Vec<String> {
@@ -882,4 +890,33 @@ async fn supplier_name_tolerates_markup_case_and_unicode_form() {
     )
     .await;
     assert!(flagged(&warnings, "supplier_name"), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn supplier_name_ignores_ocr_diacritic_errors_but_not_other_words() {
+    // glm-ocr misreads Vietnamese marks (~40% WER); it can confirm the letters
+    // of a name, not its diacritics.
+    let warnings = warnings_for(
+        "CÔNG TY TNHH MTV THỔC PHÂM SẢCH ĐỒNG QUÊ\nNgày 26/11/2026\n1.250.000 đ",
+        doc(
+            "Công ty TNHH MTV Thực phẩm Sạch Đồng Quê",
+            "2026-11-26",
+            json!(1_250_000),
+            "VND",
+        ),
+    )
+    .await;
+    assert!(!flagged(&warnings, "supplier_name"), "{warnings:?}");
+
+    let other = warnings_for(
+        "CÔNG TY TNHH MTV GỖ MỘC LÂM\nNgày 26/11/2026\n1.250.000 đ",
+        doc(
+            "Công ty TNHH MTV Thực phẩm Sạch Đồng Quê",
+            "2026-11-26",
+            json!(1_250_000),
+            "VND",
+        ),
+    )
+    .await;
+    assert!(flagged(&other, "supplier_name"), "{other:?}");
 }

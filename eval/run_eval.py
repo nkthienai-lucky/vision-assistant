@@ -143,6 +143,8 @@ def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, A
         "schema_version": response.get("schema_version"),
         "prompt_version": response.get("prompt_version"),
         "pipeline_version": response.get("pipeline_version"),
+        "needs_review": response.get("needs_review"),
+        "verification": response.get("verification"),
     }
 
 
@@ -251,6 +253,8 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
                 "schema_version": output.get("schema_version"),
                 "prompt_version": output.get("prompt_version"),
                 "pipeline_version": output.get("pipeline_version"),
+                "needs_review": output.get("needs_review"),
+                "verification": output.get("verification"),
                 **score,
             }
         )

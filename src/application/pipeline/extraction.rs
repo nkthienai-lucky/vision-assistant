@@ -251,12 +251,14 @@ fn corroborate_critical_fields(
         flag("issue_date");
     }
     if let Some(currency) = &document.currency
-        && !currency_in_text(&haystack, currency)
+        && currency_contradicted(&haystack, currency)
     {
         flag("currency");
     }
+    // OCR (glm-ocr ~40% WER on Vietnamese marks) can confirm the letters of a
+    // name, not its diacritics, so names are compared without marks.
     if let Some(name) = &document.supplier_name
-        && !name_in_text(&haystack, &normalize_text(name))
+        && !name_in_text(&strip_marks(&haystack), &strip_marks(&normalize_text(name)))
     {
         flag("supplier_name");
     }
@@ -302,6 +304,30 @@ fn contains_bounded(haystack: &str, needle: &str) -> bool {
         let after = haystack[start + needle.len()..].chars().next();
         !before.is_some_and(|c| c.is_ascii_digit()) && !after.is_some_and(|c| c.is_ascii_digit())
     })
+}
+
+/// The OCR text shows some other currency and never the claimed one. Receipts
+/// often print no currency at all; absence is not a contradiction.
+fn currency_contradicted(haystack: &str, currency: &str) -> bool {
+    if currency_in_text(haystack, currency) {
+        return false;
+    }
+    ["vnd", "usd"]
+        .iter()
+        .filter(|other| !other.eq_ignore_ascii_case(currency))
+        .any(|other| currency_in_text(haystack, other))
+}
+
+/// Lowercase letters without Vietnamese diacritics (`đ` -> `d`).
+fn strip_marks(text: &str) -> String {
+    text.nfd()
+        .filter(|character| !unicode_normalization::char::is_combining_mark(*character))
+        .map(|character| match character {
+            'đ' => 'd',
+            'Đ' => 'D',
+            other => other,
+        })
+        .collect()
 }
 
 /// Whether normalized OCR text names `currency`. Vietnamese documents mark VND

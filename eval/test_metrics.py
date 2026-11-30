@@ -738,3 +738,28 @@ def test_gateway_payload_states_whether_ocr_verification_is_requested(tmp_path, 
     monkeypatch.setattr(run_eval, "VERIFY", True)
     run_eval.run_gateway(image, entry, "ollama")
     assert seen["verify"] is True
+
+
+def test_report_records_review_flag_and_verification_per_entry(tmp_path, monkeypatch):
+    import run_eval
+
+    fixture = tmp_path / "fixtures" / "a.png"
+    fixture.parent.mkdir()
+    fixture.write_bytes(b"\x89PNG\r\n\x1a\nstub")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"entries": [{
+        "id": "a", "path": "fixtures/a.png", "document_type": "receipt_vn",
+        "slice": "clean", "status": "ready",
+        "ground_truth": {"document_type": "receipt_vn"},
+    }]}), encoding="utf-8")
+    monkeypatch.setattr(run_eval, "_post_json", lambda *_a: {
+        "provider": "ollama", "model": "m", "latency_ms": 1,
+        "schema_version": "receipt_v1", "prompt_version": "extract-v2",
+        "pipeline_version": "v2", "structured": {"document_type": "receipt_vn"},
+        "needs_review": True, "verification": "ocr_corroborated",
+    })
+    output = tmp_path / "r.json"
+    run_eval.evaluate("ollama", manifest, output)
+    result = json.loads(output.read_text())["results"][0]
+    assert result["needs_review"] is True
+    assert result["verification"] == "ocr_corroborated"
