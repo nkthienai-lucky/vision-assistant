@@ -38,6 +38,9 @@ pub enum ProviderError {
     RateLimited(String),
     #[error("remote provider error: {0}")]
     Remote(String),
+    /// Generation stopped at the token limit, so the output is incomplete.
+    #[error("provider output truncated at the token limit: {0}")]
+    Truncated(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

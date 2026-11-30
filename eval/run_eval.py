@@ -39,7 +39,18 @@ PROVIDER_PRIVACY = {
 }
 PROMPT = "Extract the invoice or receipt fields as JSON."
 RUNTIME_VERSION = "stage-a-eval-v1"
-GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 1024, "num_ctx": 8192}
+# Thinking models spend tokens before the JSON: qwen3.5:9b used 3436 on a
+# small-text receipt and gemma4:e4b 1251 on an invoice, so 1024 cut the output.
+# The prompt (image + OCR text + schema) stays under ~2400 tokens of num_ctx.
+GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 5120, "num_ctx": 8192}
+# Gateway error codes that are content-free and safe to put in a report.
+KNOWN_GATEWAY_ERRORS = {
+    "gpu_preflight",
+    "gpu_saturated",
+    "invalid_request",
+    "output_truncated",
+    "pipeline_failed",
+}
 GATEWAY_PROVIDERS = {"ollama"}
 
 
@@ -59,7 +70,17 @@ def _post_json(url: str, payload: dict[str, Any], token: str | None) -> dict[str
         timeout = float(os.environ.get("VISION_ASSISTANT_TIMEOUT_S", "420"))
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
-    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
+    except urllib.error.HTTPError as error:
+        # Keep the status and a known error code only; never echo the body,
+        # which could carry prompt or document text.
+        code = None
+        try:
+            code = json.loads(error.read().decode("utf-8")).get("error")
+        except (ValueError, AttributeError, OSError):
+            pass
+        suffix = f"_{code}" if code in KNOWN_GATEWAY_ERRORS else ""
+        raise ProviderFailure(f"http_{error.code}{suffix}") from error
+    except (urllib.error.URLError, TimeoutError) as error:
         # Never echo the response body: it can contain prompt or document text.
         raise ProviderFailure(type(error).__name__) from error
 

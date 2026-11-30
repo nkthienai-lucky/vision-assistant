@@ -297,3 +297,20 @@ fn locality_follows_the_configured_endpoint_not_the_provider_kind() {
     assert!(ollama_provider("http://localhost:11434".to_owned()).endpoint_is_local());
     assert!(!ollama_provider("https://ollama.example.com".to_owned()).endpoint_is_local());
 }
+
+#[tokio::test]
+async fn ollama_output_cut_at_the_token_limit_is_reported_as_truncated() {
+    // Thinking models spend part of num_predict before the JSON; the content
+    // is cut mid-object and Ollama reports done_reason "length".
+    let server = mock_server_with_response(
+        r#"{"message":{"content":"{\"document_type\":\"invoice_vn\",\"supplier"},"done":true,"done_reason":"length","eval_count":1024}"#,
+        |when| when.body_includes(r#""format""#),
+    )
+    .await;
+    let provider = ollama_provider(server.base_url());
+    let error = provider
+        .analyze(document_extraction_request_with_schema())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Truncated(_)), "{error:?}");
+}

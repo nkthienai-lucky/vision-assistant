@@ -16,7 +16,7 @@ use crate::application::gpu_scheduler::{
 use crate::application::pipeline::extraction::{ExtractionPipeline, PipelineError, TraceSink};
 use crate::application::pipeline::preprocess::Limits;
 use crate::domain::model::{AnalyzeRequest, AnalyzeResponse, ProviderKind};
-use crate::domain::ports::{OcrRecognizer, VisionProvider};
+use crate::domain::ports::{OcrRecognizer, ProviderError, VisionProvider};
 
 /// Worst-case JSON encoding of the 25 MiB image contract (4 bytes per byte).
 pub const MAX_REQUEST_BODY_BYTES: usize = 128 * 1024 * 1024;
@@ -232,6 +232,12 @@ impl From<SchedulerError> for ApiError {
 
 impl From<PipelineError> for ApiError {
     fn from(error: PipelineError) -> Self {
+        if matches!(error, PipelineError::Provider(ProviderError::Truncated(_))) {
+            return Self {
+                status: StatusCode::BAD_GATEWAY,
+                body: json!({ "error": "output_truncated" }),
+            };
+        }
         let bad_request = matches!(
             error,
             PipelineError::Policy(_) | PipelineError::Preprocess(_) | PipelineError::Validation(_)
@@ -246,5 +252,24 @@ impl From<PipelineError> for ApiError {
                 "error": if bad_request { "invalid_request" } else { "pipeline_failed" }
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_model_output_has_its_own_stable_error_code() {
+        let error = ApiError::from(PipelineError::Provider(ProviderError::Truncated(
+            "eval_count 1024".to_owned(),
+        )));
+        assert_eq!(error.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(error.body, json!({ "error": "output_truncated" }));
+
+        let other = ApiError::from(PipelineError::Provider(ProviderError::Request(
+            "x".to_owned(),
+        )));
+        assert_eq!(other.body, json!({ "error": "pipeline_failed" }));
     }
 }

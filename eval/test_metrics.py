@@ -180,7 +180,7 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert report["provenance"]["runtime"]["python"]
     assert report["provenance"]["generation_config"] == {
         "temperature": 0.0,
-        "max_tokens": 1024,
+        "max_tokens": 5120,
         "num_ctx": 8192,
     }
     assert sent_payloads[0]["options"] == report["provenance"]["generation_config"]
@@ -650,3 +650,49 @@ def test_mock_run_marks_report_as_non_quality_baseline(tmp_path):
     assert report["quality_baseline"] is False
     assert report["aggregate"] == {}
     assert report["totals"]["completed"] == 1
+
+
+def _serve_once(status, body):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length", 0)))
+            payload = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.handle_request, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}/v1/analyze"
+
+
+def test_gateway_http_failures_keep_status_and_known_error_code_only():
+    from run_eval import ProviderFailure, _post_json
+    import pytest
+
+    url = _serve_once(502, {"error": "output_truncated"})
+    with pytest.raises(ProviderFailure) as known:
+        _post_json(url, {}, None)
+    assert str(known.value) == "http_502_output_truncated"
+
+    # Unknown codes or extra fields may carry document text; only the status survives.
+    url = _serve_once(502, {"error": "Công ty TNHH bí mật", "detail": "OCR text"})
+    with pytest.raises(ProviderFailure) as unknown:
+        _post_json(url, {}, None)
+    assert str(unknown.value) == "http_502"
+
+
+def test_generation_budget_leaves_room_for_thinking_models():
+    from run_eval import GENERATION_CONFIG
+
+    # qwen3.5:9b used 3436 tokens on a small-text receipt (thinking + JSON).
+    assert GENERATION_CONFIG["max_tokens"] >= 4096
+    assert GENERATION_CONFIG["max_tokens"] + 2400 <= GENERATION_CONFIG["num_ctx"]

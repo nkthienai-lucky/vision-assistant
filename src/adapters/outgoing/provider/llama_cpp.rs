@@ -200,6 +200,7 @@ fn probe_error(models: ProviderError, props: ProviderError) -> ProviderError {
         ProviderError::Auth(_) => ProviderError::Auth(detail),
         ProviderError::RateLimited(_) => ProviderError::RateLimited(detail),
         ProviderError::Remote(_) => ProviderError::Remote(detail),
+        ProviderError::Truncated(_) => ProviderError::Truncated(detail),
     }
 }
 

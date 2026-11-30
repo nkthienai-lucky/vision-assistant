@@ -117,6 +117,8 @@ struct ChatResponse {
     eval_count: u32,
     #[serde(default)]
     total_duration: u64,
+    #[serde(default)]
+    done_reason: Option<String>,
 }
 
 fn merged_options(config: &OllamaConfig, request: &GenerationOptions) -> ChatOptions {
@@ -222,6 +224,15 @@ impl VisionProvider for OllamaProvider {
 
         let parsed: ChatResponse = serde_json::from_str(&text)
             .map_err(|error| ProviderError::InvalidResponse(format!("invalid JSON: {error}")))?;
+
+        // Thinking models spend part of num_predict before answering; a cut
+        // answer must not surface as a generic JSON parse failure.
+        if parsed.done_reason.as_deref() == Some("length") {
+            return Err(ProviderError::Truncated(format!(
+                "eval_count {} reached num_predict",
+                parsed.eval_count
+            )));
+        }
 
         let structured = if body.format.is_some() {
             let value: Value = serde_json::from_str(&parsed.message.content).map_err(|error| {
