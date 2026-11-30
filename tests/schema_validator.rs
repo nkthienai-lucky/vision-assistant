@@ -377,3 +377,25 @@ fn vietnamese_day_first_dates_with_dash_or_dot_are_parsed() {
         );
     }
 }
+
+#[test]
+fn receipt_tax_id_is_validated_like_an_invoice_tax_id() {
+    let value = serde_json::json!({
+      "document_type":"receipt_vn",
+      "supplier_name":"Quán Phở",
+      "issue_date":"2026-11-26",
+      "total_amount":162000,
+      "currency":"VND",
+      "tax_id":"9910443390"
+    });
+    let report = validate_document(&value, "receipt_v1").unwrap();
+    assert!(report.schema_valid, "{:?}", report.warnings);
+    assert_eq!(
+        report.normalized.unwrap().tax_id.as_deref(),
+        Some("9910443390")
+    );
+
+    let mut bad = value.clone();
+    bad["tax_id"] = serde_json::json!("12");
+    assert!(validate_document(&bad, "receipt_v1").unwrap().needs_review);
+}

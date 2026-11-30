@@ -228,26 +228,27 @@ fn normalize(
         }
     };
 
-    if schema_id == INVOICE_SCHEMA_ID {
-        document.tax_id = match value.get("tax_id") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(raw)) => {
-                let tax_id = raw.trim();
-                if (tax_id.len() == 10 || tax_id.len() == 13)
-                    && tax_id.bytes().all(|byte| byte.is_ascii_digit())
-                {
-                    Some(tax_id.to_owned())
-                } else {
-                    invalid_field("tax_id", warnings, needs_review);
-                    None
-                }
-            }
-            Some(_) => {
+    // Receipts print the seller's MST too; both schemas carry tax_id.
+    document.tax_id = match value.get("tax_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => {
+            let tax_id = raw.trim();
+            if (tax_id.len() == 10 || tax_id.len() == 13)
+                && tax_id.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                Some(tax_id.to_owned())
+            } else {
                 invalid_field("tax_id", warnings, needs_review);
                 None
             }
-        };
+        }
+        Some(_) => {
+            invalid_field("tax_id", warnings, needs_review);
+            None
+        }
+    };
 
+    if schema_id == INVOICE_SCHEMA_ID {
         document.subtotal = numeric_field(value, "subtotal", parse_amount, warnings, needs_review);
         document.vat_rate = numeric_field(value, "vat_rate", parse_rate, warnings, needs_review);
         document.vat_amount =

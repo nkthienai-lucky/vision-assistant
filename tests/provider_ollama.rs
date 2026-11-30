@@ -115,21 +115,40 @@ async fn ollama_extract_request_includes_format_schema() {
 
 #[tokio::test]
 async fn ollama_format_uses_shared_schema_source() {
+    // The grammar is derived from the shared schema (same title and keys),
+    // tightened so every key is present; it is not a second hand-written copy.
     let schema = schema_json(RECEIPT_SCHEMA_ID).expect("receipt schema must be shared");
     let schema_value: serde_json::Value = serde_json::from_str(schema).unwrap();
-    let expected_format = format!(
-        r#""format":{}"#,
-        serde_json::to_string(&schema_value).unwrap()
-    );
-    let server =
-        mock_server_with_response(r#"{"message":{"content":"{}"},"done":true}"#, move |when| {
-            when.body_includes(&expected_format)
-        })
-        .await;
+    let mut expected_keys: Vec<String> = schema_value["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    expected_keys.sort();
+    let server = MockServer::start_async().await;
+    let mock = server.mock(move |when, then| {
+        let expected_keys = expected_keys.clone();
+        when.method(POST).path("/api/chat").is_true(move |request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body_ref()).unwrap();
+            let format = &body["format"];
+            let mut keys: Vec<String> = format["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            format["title"] == serde_json::json!("receipt_v1") && keys == expected_keys
+        });
+        then.status(200)
+            .body(r#"{"message":{"content":"{}"},"done":true}"#);
+    });
     let provider = ollama_provider(server.base_url());
     let mut request = document_extraction_request_with_schema();
     request.schema_id = Some(RECEIPT_SCHEMA_ID.to_owned());
     provider.analyze(request).await.unwrap();
+    mock.assert();
 }
 
 #[tokio::test]
@@ -352,4 +371,37 @@ async fn a_request_that_outlives_the_client_timeout_is_a_timeout() {
         .await
         .unwrap_err();
     assert!(matches!(error, ProviderError::Timeout(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn structured_format_pins_every_schema_key() {
+    // With optional keys and additionalProperties the model invented
+    // "invoice_no_" and "subtotal_", so the validator saw no invoice number.
+    let server = MockServer::start_async().await;
+    let mock = server.mock(|when, then| {
+        when.method(POST).path("/api/chat").is_true(|request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body_ref()).unwrap();
+            let format = &body["format"];
+            let required: Vec<&str> = format["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect();
+            format["additionalProperties"] == serde_json::json!(false)
+                && required.contains(&"invoice_no")
+                && required.contains(&"tax_id")
+                && required.contains(&"supplier_name")
+                && format["properties"]["supplier_name"]["type"]
+                    .as_array()
+                    .is_some_and(|types| types.contains(&serde_json::json!("null")))
+        });
+        then.status(200)
+            .body(r#"{"message":{"content":"{}"},"done":true}"#);
+    });
+    let provider = ollama_provider(server.base_url());
+    let mut request = document_extraction_request_with_schema();
+    request.schema_id = Some("invoice_v1".to_owned());
+    provider.analyze(request).await.unwrap();
+    mock.assert();
 }
