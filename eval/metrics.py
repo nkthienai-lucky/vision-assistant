@@ -139,10 +139,11 @@ def score_extraction(expected: dict[str, Any], actual: dict[str, Any]) -> dict[s
             if not isinstance(actual_text, str):
                 actual_text = ""
                 missing_text_fields += 1
-            cer_values.append(cer(expected_value, actual_text))
-            diacritic_values.append(
-                diacritic_error_rate(expected_value, actual_text)
-            )
+            # Same normalization as field accuracy (NFC, case-fold, spaces):
+            # capitals copied from the document are not character errors.
+            reference, hypothesis = normalize(expected_value), normalize(actual_text)
+            cer_values.append(cer(reference, hypothesis))
+            diacritic_values.append(diacritic_error_rate(reference, hypothesis))
     total = len(expected)
     report["correct_fields"] = correct
     report["total_fields"] = total

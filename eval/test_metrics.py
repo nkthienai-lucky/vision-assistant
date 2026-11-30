@@ -696,3 +696,17 @@ def test_generation_budget_leaves_room_for_thinking_models():
     # qwen3.5:9b used 3436 tokens on a small-text receipt (thinking + JSON).
     assert GENERATION_CONFIG["max_tokens"] >= 4096
     assert GENERATION_CONFIG["max_tokens"] + 2400 <= GENERATION_CONFIG["num_ctx"]
+
+
+def test_text_field_cer_ignores_case_like_field_accuracy():
+    # Receipts print the store name in capitals; the model copying them is not
+    # a character error, and field accuracy already treats it as correct.
+    expected = {"supplier_name": "Quán Phở Gánh Hàng Rong"}
+    report = score_extraction(expected, {"supplier_name": "QUÁN PHỞ GÁNH HÀNG RONG"})
+    assert report["supplier_name_correct"] is True
+    assert report["cer"] == 0.0
+    assert report["diacritic_error_rate"] == 0.0
+
+    wrong = score_extraction(expected, {"supplier_name": "QUAN PHO GANH HANG RONG"})
+    assert wrong["cer"] > 0
+    assert wrong["diacritic_error_rate"] == 1.0
