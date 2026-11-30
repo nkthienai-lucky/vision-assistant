@@ -29,7 +29,7 @@ from typing import Any
 from metrics import score_extraction
 
 SCHEMA_IDS = {"invoice_vn": "invoice_v1", "receipt_vn": "receipt_v1"}
-EXPECTED_PROMPT_VERSION = "extract-v2"
+EXPECTED_PROMPT_VERSION = "extract-v3"
 EXPECTED_PIPELINE_VERSION = "v3"
 PROVIDER_PRIVACY = {
     "mock": "local_strict",

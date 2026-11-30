@@ -1,16 +1,19 @@
 //! Provider-neutral pieces of structured extraction: the prompt template
-//! (`extract-v2`) and the strict JSON grammar derived from a shared schema.
+//! (`extract-v3`) and the strict JSON grammar derived from a shared schema.
 //! Every VLM adapter uses the same text so results stay comparable.
 
 use serde_json::Value;
 
-/// Field conventions for structured extraction (prompt `extract-v2`). Each
+/// Field conventions for structured extraction (prompt `extract-v3`). Each
 /// rule fixes an error measured on the smoke set: day-first dates, dropped
-/// diacritics, missing tax ids and guessed values.
+/// diacritics, missing tax ids, guessed values, and (v3) a null currency on
+/// Vietnamese receipts that print no currency mark, which a model that
+/// follows "never guess" strictly returned for 6 of 8 receipts.
 pub const EXTRACTION_RULES: &str = "Rules: copy names exactly as printed, keeping every Vietnamese \
 diacritic. issue_date as YYYY-MM-DD. Amounts as plain numbers without separators \
-(1.250.000 -> 1250000). tax_id: the seller's Mã số thuế / MST digits. Use null for any \
-field that is not printed; never guess.";
+(1.250.000 -> 1250000). currency: ISO 4217 code; a Vietnamese invoice or receipt that \
+prints no currency is VND. tax_id: the seller's Mã số thuế / MST digits. Use null for any \
+other field that is not printed; never guess.";
 
 /// The extraction prompt: caller instruction, field rules, then the schema.
 pub fn extraction_prompt(user_prompt: &str, schema: &str) -> String {

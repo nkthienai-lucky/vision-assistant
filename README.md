@@ -158,7 +158,7 @@ bash -n scripts/smoke_local.sh
 Gateway có thể dùng một model ở cloud thay cho Ollama local, qua bất kỳ endpoint
 `/chat/completions` tương thích OpenAI nào: OpenAI, Gemini (endpoint OpenAI),
 OpenRouter, vLLM, LM Studio, hoặc chính Ollama `/v1`. Pipeline giữ nguyên: cùng
-prompt `extract-v2`, cùng schema (gửi qua `response_format: json_schema`), validator,
+prompt `extract-v3`, cùng schema (gửi qua `response_format: json_schema`), validator,
 đối chiếu OCR và adaptive verify.
 
 ```bash
@@ -188,6 +188,32 @@ model API bên ngoài” thì mới gửi `cloud_assisted`. Endpoint loopback (v
 
 Ở chế độ API, preflight VRAM local tắt (GPU, nếu có, chỉ chạy glm-ocr), nên gateway
 chạy được trên máy không có GPU khi không dùng `verify`.
+
+**So sánh với model API thật** (2026-11-30, 20 ảnh tổng hợp, prompt `extract-v3`):
+
+| Cấu hình | Trường đúng | p50 | p95 | Cờ | CER tên |
+|---|---|---|---|---|---|
+| `gpt-5.6-luna` qua Vilao (`https://api.vilao.ai/v1`), không verify | **140/140 = 100%** | 9.2 s | 13.2 s | 0 | 0.000 |
+| `gpt-5.6-luna` qua Vilao, verify (OCR local) | **100%** | 12.3 s | 22.8 s | 0 | 0.000 |
+| gemma4:e4b local, verify adaptive | 96.4% | 8.2 s | 26.1 s | 0 | 0.002 |
+| gemma4:e4b local, một lượt có suy luận | 95.7% | 10.8 s | 15.9 s | 1 | — |
+
+- Model API đọc đúng toàn bộ tên có dấu; gemma4 sai một dấu ở 5–6 tên.
+- Với prompt `extract-v2`, model API trả `currency: null` cho 6/8 biên lai không in đơn vị
+  tiền tệ (làm đúng quy tắc "không in thì null") → 95.0% và 7 cờ. `extract-v3` thêm quy
+  tắc "chứng từ Việt Nam không in đơn vị là VND"; gemma4 không đổi kết quả.
+- Endpoint nhận `json_schema` (cả strict), `max_completion_tokens`, `temperature`,
+  `reasoning_effort`, nhưng `reasoning_effort` không đổi số token hay kết quả, nên
+  adaptive (đọc lại có suy luận) không bật cho host này.
+- Thời gian một request dao động mạnh (2–17 s khi thăm dò cùng một ảnh).
+- Ảnh gửi đi là ảnh tổng hợp; chứng từ thật chỉ nên gửi khi đã đồng ý (`cloud_assisted`).
+
+Cấu hình đã dùng:
+
+```bash
+export VLM_PROVIDER=openai VLM_API_BASE_URL=https://api.vilao.ai/v1 VLM_API_KEY=...
+export VLM_MODEL=gpt-5.6-luna VLM_API_MAX_TOKENS_FIELD=max_completion_tokens
+```
 
 **Đã kiểm thử end-to-end** bằng Ollama `/v1` (`VLM_API_BASE_URL=http://127.0.0.1:11434/v1`,
 `VLM_API_REASONING_FAST=none`, `VLM_API_REASONING_DEEP=high`, `--verify`): 20/20 ảnh,

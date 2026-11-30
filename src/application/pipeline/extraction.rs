@@ -26,7 +26,7 @@ pub const PIPELINE_VERSION: &str = "v3";
 /// OCR input long edge for verify mode; see `downscale_long_edge`.
 pub const OCR_MAX_LONG_EDGE: u32 = 1536;
 /// Fixed identifier of the extraction prompt template sent to the VLM.
-pub const EXTRACTION_PROMPT_VERSION: &str = "extract-v2";
+pub const EXTRACTION_PROMPT_VERSION: &str = "extract-v3";
 
 /// Redacted stage notifications. Values are fixed identifiers, never content.
 pub trait TraceSink: Send + Sync {
