@@ -192,7 +192,7 @@ fn normalize(
     };
 
     document.issue_date = match value.get("issue_date") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(raw) => match raw.as_str().and_then(parse_date) {
             Some(date) => Some(date),
             None => {
@@ -203,7 +203,7 @@ fn normalize(
     };
 
     document.total_amount = match value.get("total_amount") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(raw) => match parse_amount(raw) {
             Some(amount) => Some(amount),
             None => {
@@ -214,7 +214,7 @@ fn normalize(
     };
 
     document.currency = match value.get("currency") {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(Value::String(raw)) => match raw.trim() {
             "VND" | "USD" => Some(raw.trim().to_owned()),
             _ => {
@@ -230,7 +230,7 @@ fn normalize(
 
     if schema_id == INVOICE_SCHEMA_ID {
         document.tax_id = match value.get("tax_id") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(Value::String(raw)) => {
                 let tax_id = raw.trim();
                 if (tax_id.len() == 10 || tax_id.len() == 13)
@@ -273,7 +273,7 @@ fn numeric_field(
     needs_review: &mut bool,
 ) -> Option<f64> {
     match value.get(field) {
-        None => None,
+        None | Some(Value::Null) => None,
         Some(raw) => match parser(raw) {
             Some(amount) => Some(amount),
             None => {
@@ -289,16 +289,16 @@ fn invalid_field(field: &str, warnings: &mut Vec<String>, needs_review: &mut boo
     *needs_review = true;
 }
 
-/// Accepts `d/m/yyyy`, `dd/mm/yyyy`, and `YYYY-MM-DD` and returns ISO `YYYY-MM-DD`.
+/// Accepts ISO `YYYY-MM-DD` and day-first `d/m/yyyy`, `dd-mm-yyyy` or
+/// `dd.mm.yyyy` (Vietnamese order) and returns ISO `YYYY-MM-DD`.
 fn parse_date(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    let is_iso = raw.contains('-');
-    let parts: Vec<&str> = if is_iso {
-        raw.split('-').collect()
-    } else {
-        raw.split('/').collect()
-    };
-    if parts.len() != 3 || parts[if is_iso { 0 } else { 2 }].len() != 4 {
+    let parts: Vec<&str> = raw.split(['/', '-', '.']).collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let is_iso = parts[0].len() == 4;
+    if parts[if is_iso { 0 } else { 2 }].len() != 4 {
         return None;
     }
     let (year, month, day) = if is_iso {
@@ -335,7 +335,14 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 
 /// Accepts a JSON number or a plain numeric string (rates must keep their decimal point).
 fn parse_rate(raw: &Value) -> Option<f64> {
-    plain_number(raw)
+    match raw {
+        Value::String(text) => {
+            let trimmed = text.trim();
+            let bare = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
+            plain_number(&Value::String(bare.to_owned()))
+        }
+        _ => plain_number(raw),
+    }
 }
 
 /// Accepts a JSON number or a decorated string such as `1.250.000đ`, `1.250.000 VND`
@@ -345,6 +352,11 @@ fn parse_rate(raw: &Value) -> Option<f64> {
 /// followed by a group of three digits is read as grouping and the other one as
 /// the decimal point. A lone separator with one or two trailing digits is a
 /// decimal; with three it is grouping (`1.250` -> 1250).
+/// [`parse_amount`] for raw OCR text such as `1.250.000` or `12,50`.
+pub fn parse_amount_text(text: &str) -> Option<f64> {
+    parse_amount(&Value::String(text.to_owned()))
+}
+
 fn parse_amount(raw: &Value) -> Option<f64> {
     let text = match raw {
         Value::Number(_) => return plain_number(raw).filter(|value| *value >= 0.0),

@@ -310,3 +310,70 @@ fn amount_parser_still_reads_vietnamese_grouping() {
         assert_eq!(document.total_amount, Some(expected), "raw amount {raw}");
     }
 }
+
+#[test]
+fn explicit_null_optional_fields_are_not_flagged() {
+    // Schema-constrained decoding emits absent optional fields as null.
+    let mut value = valid_invoice();
+    for field in [
+        "tax_id",
+        "invoice_no",
+        "subtotal",
+        "vat_rate",
+        "vat_amount",
+        "buyer_name",
+    ] {
+        value[field] = serde_json::Value::Null;
+    }
+    value["line_items"] = serde_json::Value::Null;
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.schema_valid, "{:?}", report.warnings);
+    assert!(!report.needs_review, "{:?}", report.warnings);
+    let doc = report.normalized.unwrap();
+    assert_eq!(doc.tax_id, None);
+    assert_eq!(doc.subtotal, None);
+}
+
+#[test]
+fn null_required_field_still_needs_review() {
+    let mut value = valid_invoice();
+    value["issue_date"] = serde_json::Value::Null;
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(report.needs_review);
+    assert_eq!(report.normalized.unwrap().issue_date, None);
+}
+
+#[test]
+fn percent_vat_rate_is_accepted() {
+    let mut value = valid_invoice();
+    value["vat_rate"] = serde_json::json!("8%");
+    let report = validate_document(&value, "invoice_v1").unwrap();
+    assert!(!report.needs_review, "{:?}", report.warnings);
+    assert_eq!(report.normalized.unwrap().vat_rate, Some(8.0));
+}
+
+#[test]
+fn vietnamese_day_first_dates_with_dash_or_dot_are_parsed() {
+    for raw in [
+        "26-11-2026",
+        "26.11.2026",
+        "26/11/2026",
+        "2026-11-26",
+        "6-1-2026",
+    ] {
+        let mut value = valid_invoice();
+        value["issue_date"] = serde_json::json!(raw);
+        let report = validate_document(&value, "invoice_v1").unwrap();
+        let expected = if raw == "6-1-2026" {
+            "2026-01-06"
+        } else {
+            "2026-11-26"
+        };
+        assert_eq!(
+            report.normalized.unwrap().issue_date.as_deref(),
+            Some(expected),
+            "{raw}: {:?}",
+            report.warnings
+        );
+    }
+}

@@ -685,3 +685,133 @@ async fn extraction_warnings(ocr_text: &str, currency: &str) -> Vec<String> {
     .expect("pipeline ok")
     .warnings
 }
+
+async fn warnings_for(ocr_text: &str, structured: serde_json::Value) -> Vec<String> {
+    invoice_pipeline(ocr_text, structured)
+        .run(schema_request())
+        .await
+        .expect("pipeline ok")
+        .warnings
+}
+
+fn flagged(warnings: &[String], field: &str) -> bool {
+    warnings
+        .iter()
+        .any(|warning| warning == &format!("{field} not corroborated by OCR text"))
+}
+
+fn doc(supplier: &str, date: &str, total: serde_json::Value, currency: &str) -> serde_json::Value {
+    json!({
+        "document_type": "invoice_vn",
+        "supplier_name": supplier,
+        "issue_date": date,
+        "total_amount": total,
+        "currency": currency
+    })
+}
+
+#[tokio::test]
+async fn branch_and_spaced_tax_ids_corroborate() {
+    for ocr in [
+        "Công ty ABC\nMST: 0123456789-001\nNgày 26/11/2026\n1.250.000 đ",
+        "Công ty ABC\nMã số thuế: 0123456789001\nNgày 26/11/2026\n1.250.000 đ",
+    ] {
+        let mut value = doc("Công ty ABC", "2026-11-26", json!(1_250_000), "VND");
+        value["tax_id"] = json!("0123456789001");
+        let warnings = warnings_for(ocr, value).await;
+        assert!(!flagged(&warnings, "tax_id"), "{ocr:?}: {warnings:?}");
+    }
+    // A different number must still be flagged.
+    let mut value = doc("Công ty ABC", "2026-11-26", json!(1_250_000), "VND");
+    value["tax_id"] = json!("0123456789002");
+    let warnings = warnings_for("Công ty ABC\nMST: 0123456789-001\n1.250.000 đ", value).await;
+    assert!(flagged(&warnings, "tax_id"), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn unpadded_and_spelled_vietnamese_dates_corroborate() {
+    for ocr in [
+        "Công ty ABC\nNgày 5/3/2026\n1.250.000 đ",
+        "Công ty ABC\nNgày 05 tháng 03 năm 2026\n1.250.000 đ",
+        "Công ty ABC\nNgày 5 tháng 3 năm 2026\n1.250.000 đ",
+    ] {
+        let warnings = warnings_for(
+            ocr,
+            doc("Công ty ABC", "2026-03-05", json!(1_250_000), "VND"),
+        )
+        .await;
+        assert!(!flagged(&warnings, "issue_date"), "{ocr:?}: {warnings:?}");
+    }
+    let warnings = warnings_for(
+        "Công ty ABC\nNgày 15 tháng 03 năm 2026\n1.250.000 đ",
+        doc("Công ty ABC", "2026-03-05", json!(1_250_000), "VND"),
+    )
+    .await;
+    assert!(flagged(&warnings, "issue_date"), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn totals_written_with_trailing_separator_spaces_or_cents_corroborate() {
+    for (ocr, total, currency) in [
+        (
+            "Công ty ABC\nNgày 26/11/2026\nTổng: 150.000. đ",
+            json!(150_000),
+            "VND",
+        ),
+        (
+            "Công ty ABC\nNgày 26/11/2026\nTổng: 150 000 đ",
+            json!(150_000),
+            "VND",
+        ),
+        (
+            "Công ty ABC\nNgày 26/11/2026\nTổng: 1.500.000,00 đ",
+            json!(1_500_000),
+            "VND",
+        ),
+        (
+            "Công ty ABC\nNgày 26/11/2026\nTotal: $12.00",
+            json!(12),
+            "USD",
+        ),
+    ] {
+        let warnings = warnings_for(ocr, doc("Công ty ABC", "2026-11-26", total, currency)).await;
+        assert!(!flagged(&warnings, "total_amount"), "{ocr:?}: {warnings:?}");
+        assert!(!flagged(&warnings, "currency"), "{ocr:?}: {warnings:?}");
+    }
+    let warnings = warnings_for(
+        "Công ty ABC\nNgày 26/11/2026\nTổng: 150.000 đ",
+        doc("Công ty ABC", "2026-11-26", json!(160_000), "VND"),
+    )
+    .await;
+    assert!(flagged(&warnings, "total_amount"), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn supplier_name_tolerates_markup_case_and_unicode_form() {
+    let decomposed = "C\u{00f4}ng ty Ph\u{01b0}\u{01a1}ng Nam"; // NFC
+    let nfd: String = "Co\u{0302}ng ty Phu\u{031b}o\u{031b}ng Nam".to_owned(); // NFD
+    for (ocr, supplier) in [
+        (
+            "**CÔNG TY PHƯƠNG NAM**\nNgày 26/11/2026\n1.250.000 đ",
+            decomposed,
+        ),
+        (&*format!("{nfd}\nNgày 26/11/2026\n1.250.000 đ"), decomposed),
+        (
+            "| Đơn vị bán: | Công ty  Phương Nam |\nNgày 26/11/2026\n1.250.000 đ",
+            decomposed,
+        ),
+    ] {
+        let warnings =
+            warnings_for(ocr, doc(supplier, "2026-11-26", json!(1_250_000), "VND")).await;
+        assert!(
+            !flagged(&warnings, "supplier_name"),
+            "{ocr:?}: {warnings:?}"
+        );
+    }
+    let warnings = warnings_for(
+        "Công ty Bắc Hà\nNgày 26/11/2026\n1.250.000 đ",
+        doc(decomposed, "2026-11-26", json!(1_250_000), "VND"),
+    )
+    .await;
+    assert!(flagged(&warnings, "supplier_name"), "{warnings:?}");
+}

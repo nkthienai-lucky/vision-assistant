@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::application::pipeline::preprocess::{Limits, PreprocessError, validate_and_decode};
 use crate::domain::model::{
@@ -16,7 +17,7 @@ use crate::domain::ports::{
     OcrRecognizer, OcrResult, ProviderError, ProviderOutput, VisionProvider,
 };
 use crate::domain::validator::{
-    ExtractedDocument, SCHEMA_VERSION, ValidationError, validate_document,
+    ExtractedDocument, SCHEMA_VERSION, ValidationError, parse_amount_text, validate_document,
 };
 
 pub const PIPELINE_VERSION: &str = "v1";
@@ -183,31 +184,30 @@ fn corroborate_critical_fields(
     warnings: &mut Vec<String>,
     needs_review: &mut bool,
 ) {
-    let haystack = ocr_text.to_lowercase();
-    let numbers = number_tokens(ocr_text);
+    let haystack = normalize_text(ocr_text);
     let mut flag = |field: &str| {
         warnings.push(format!("{field} not corroborated by OCR text"));
         *needs_review = true;
     };
 
-    if let Some(total) = document.total_amount {
-        let candidates = total_candidates(total);
-        if !numbers
+    if let Some(total) = document.total_amount
+        && !amount_candidates(ocr_text)
             .iter()
-            .any(|token| candidates.iter().any(|candidate| candidate == token))
-        {
-            flag("total_amount");
-        }
+            .any(|amount| (amount - total).abs() < 0.005)
+    {
+        flag("total_amount");
     }
     if let Some(tax_id) = &document.tax_id
-        && !numbers.iter().any(|token| {
-            token.bytes().all(|byte| byte.is_ascii_digit()) && token.as_str() == tax_id
-        })
+        && !tax_id_candidates(ocr_text)
+            .iter()
+            .any(|token| token == tax_id)
     {
         flag("tax_id");
     }
     if let Some(date) = &document.issue_date
-        && !date_forms(date).iter().any(|form| haystack.contains(form))
+        && !date_forms(date)
+            .iter()
+            .any(|form| contains_bounded(&haystack, form))
     {
         flag("issue_date");
     }
@@ -216,15 +216,56 @@ fn corroborate_critical_fields(
     {
         flag("currency");
     }
-    if let Some(name) = &document.supplier_name {
-        let target = collapse_whitespace(name).to_lowercase();
-        if !collapse_whitespace(&haystack).contains(&target) {
-            flag("supplier_name");
-        }
+    if let Some(name) = &document.supplier_name
+        && !name_in_text(&haystack, &normalize_text(name))
+    {
+        flag("supplier_name");
     }
 }
 
-/// Whether lowercased OCR text names `currency`. Vietnamese documents mark VND
+/// NFC, lowercase, markdown/table markup removed, whitespace collapsed. OCR
+/// engines emit `**bold**`, `| table |` cells and decomposed (NFD) marks; none
+/// of that changes what the document says.
+fn normalize_text(text: &str) -> String {
+    let composed: String = text.nfc().collect::<String>().to_lowercase();
+    let cleaned = composed.replace("<br>", " ").replace("<br/>", " ");
+    let cleaned: String = cleaned
+        .chars()
+        .map(|character| match character {
+            '*' | '_' | '|' | '#' | '`' => ' ',
+            other => other,
+        })
+        .collect();
+    collapse_whitespace(&cleaned)
+}
+
+/// The supplier name corroborates when it appears verbatim, or when nearly all
+/// of its words appear in the OCR text (one misread diacritic or a reordered
+/// cell must not flag a correct name; a different company must).
+fn name_in_text(haystack: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if haystack.contains(name) {
+        return true;
+    }
+    let words: std::collections::HashSet<&str> = haystack.split(' ').collect();
+    let target: Vec<&str> = name.split(' ').collect();
+    let found = target.iter().filter(|word| words.contains(*word)).count();
+    target.len() >= 3 && found * 5 >= target.len() * 4
+}
+
+/// `needle` occurs in `haystack` without a digit directly before or after it,
+/// so `5/3/2026` does not match inside `15/3/2026`.
+fn contains_bounded(haystack: &str, needle: &str) -> bool {
+    haystack.match_indices(needle).any(|(start, _)| {
+        let before = haystack[..start].chars().next_back();
+        let after = haystack[start + needle.len()..].chars().next();
+        !before.is_some_and(|c| c.is_ascii_digit()) && !after.is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// Whether normalized OCR text names `currency`. Vietnamese documents mark VND
 /// as "vnd", "vnđ", "₫", "đồng" or a bare "đ" right after an amount; a "đ"
 /// inside a word ("hóa đơn", "đơn giá") is not a currency marker.
 fn currency_in_text(haystack: &str, currency: &str) -> bool {
@@ -232,24 +273,31 @@ fn currency_in_text(haystack: &str, currency: &str) -> bool {
     if haystack.contains(&code) {
         return true;
     }
-    if code != "vnd" {
-        return false;
-    }
-    if ["vnđ", "₫", "đồng"]
-        .iter()
-        .any(|marker| haystack.contains(marker))
-    {
-        return true;
-    }
-    let chars: Vec<char> = haystack.chars().collect();
-    chars.iter().enumerate().any(|(index, &character)| {
-        if character != 'đ' {
-            return false;
+    match code.as_str() {
+        "usd" => haystack.contains('$'),
+        "vnd" => {
+            if ["vnđ", "₫", "đồng"]
+                .iter()
+                .any(|marker| haystack.contains(marker))
+            {
+                return true;
+            }
+            let chars: Vec<char> = haystack.chars().collect();
+            chars.iter().enumerate().any(|(index, &character)| {
+                if character != 'đ' {
+                    return false;
+                }
+                let before = chars[..index]
+                    .iter()
+                    .rev()
+                    .find(|c| !matches!(**c, ' ' | '.' | ','));
+                let after = chars.get(index + 1);
+                before.is_some_and(char::is_ascii_digit)
+                    && !after.is_some_and(|c| c.is_alphabetic())
+            })
         }
-        let before = chars[..index].iter().rev().find(|c| **c != ' ');
-        let after = chars.get(index + 1);
-        before.is_some_and(char::is_ascii_digit) && !after.is_some_and(|c| c.is_alphabetic())
-    })
+        _ => false,
+    }
 }
 
 /// OCR number tokens: maximal runs of digits and grouping/decimal separators.
@@ -260,60 +308,83 @@ fn number_tokens(text: &str) -> Vec<String> {
         !(character.is_ascii_digit() || character == '.' || character == ',' || character == '_')
     })
     .filter(|part| part.bytes().any(|byte| byte.is_ascii_digit()))
-    .map(str::to_owned)
+    .map(|part| {
+        part.trim_matches(|c| matches!(c, '.' | ',' | '_'))
+            .to_owned()
+    })
     .collect()
 }
 
-/// Acceptable OCR spellings of a normalized total: plain digits, dot-grouped,
-/// comma-grouped and two-decimal forms (with either decimal separator).
-fn total_candidates(total: f64) -> Vec<String> {
-    let whole = format!("{total:.0}");
-    let mut candidates = vec![
-        whole.clone(),
-        group_thousands(&whole),
-        group_thousands_comma(&whole),
-    ];
-    if total.fract() != 0.0 {
-        let cents = format!("{total:.2}");
-        if let Some((left, right)) = cents.split_once('.') {
-            candidates.extend([
-                cents.clone(),
-                format!("{left},{right}"),
-                format!("{}.{}", group_thousands(left), right),
-                format!("{},{}", group_thousands(left), right),
-            ]);
+/// Every amount the OCR text could be showing: each number token parsed the
+/// same way the validator parses totals, plus space-grouped thousands
+/// (`150 000`) joined back together.
+fn amount_candidates(text: &str) -> Vec<f64> {
+    let mut candidates: Vec<String> = number_tokens(text);
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let mut index = 0;
+        while index < parts.len() {
+            let head = parts[index].trim_matches(|c: char| !c.is_ascii_digit());
+            if !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit()) && head.len() <= 3 {
+                let mut joined = head.to_owned();
+                let mut next = index + 1;
+                while next < parts.len() {
+                    let group = parts[next].trim_end_matches(|c: char| !c.is_ascii_digit());
+                    if group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit()) {
+                        joined.push_str(group);
+                        next += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if next > index + 1 {
+                    candidates.push(joined);
+                }
+                index = next.max(index + 1);
+            } else {
+                index += 1;
+            }
+        }
+    }
+    candidates
+        .iter()
+        .filter_map(|token| parse_amount_text(token))
+        .collect()
+}
+
+/// Tax-id spellings in OCR: plain digit runs and branch ids printed as
+/// `0123456789-001`, joined only across a single dash.
+fn tax_id_candidates(text: &str) -> Vec<String> {
+    let mut candidates = Vec::new();
+    for part in text.split(|c: char| !(c.is_ascii_digit() || c == '-')) {
+        let pieces: Vec<&str> = part.split('-').filter(|piece| !piece.is_empty()).collect();
+        candidates.extend(pieces.iter().map(|piece| (*piece).to_owned()));
+        if pieces.len() > 1 && !part.contains("--") {
+            candidates.push(pieces.concat());
         }
     }
     candidates
 }
 
-fn group_thousands(digits: &str) -> String {
-    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push('.');
-        }
-        grouped.push(character);
-    }
-    grouped
-}
-
-/// Same as [`group_thousands`] with a comma separator. Locale conventions
-/// differ, so both spellings must corroborate a plain numeric total.
-fn group_thousands_comma(digits: &str) -> String {
-    group_thousands(digits).replace('.', ",")
-}
-
 fn date_forms(iso_date: &str) -> Vec<String> {
     let parts: Vec<&str> = iso_date.split('-').collect();
     match parts.as_slice() {
-        [year, month, day] => vec![
-            iso_date.to_owned(),
-            format!("{day}/{month}/{year}"),
-            format!("{day}-{month}-{year}"),
-            format!("{day}.{month}.{year}"),
-            format!("{day}/{month}/{year}"),
-        ],
+        [year, month, day] => {
+            let day_short = day.trim_start_matches('0');
+            let month_short = month.trim_start_matches('0');
+            let mut forms = vec![iso_date.to_owned()];
+            for d in [*day, day_short] {
+                for m in [*month, month_short] {
+                    for separator in ['/', '-', '.'] {
+                        forms.push(format!("{d}{separator}{m}{separator}{year}"));
+                    }
+                    forms.push(format!("ngày {d} tháng {m} năm {year}"));
+                }
+            }
+            forms.sort();
+            forms.dedup();
+            forms
+        }
         _ => vec![iso_date.to_owned()],
     }
 }
