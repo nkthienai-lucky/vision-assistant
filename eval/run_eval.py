@@ -54,7 +54,10 @@ def _post_json(url: str, payload: dict[str, Any], token: str | None) -> dict[str
         headers["authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        # The gateway gives each OCR/VLM call up to 180 s and a request swaps two
+        # models on an 8 GB GPU, so the client must outlast both calls.
+        timeout = float(os.environ.get("VISION_ASSISTANT_TIMEOUT_S", "420"))
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as error:
         # Never echo the response body: it can contain prompt or document text.

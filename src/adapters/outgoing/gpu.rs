@@ -8,10 +8,11 @@
 
 use std::io;
 use std::process::Command;
+use std::time::Duration;
 
 use tracing::warn;
 
-use crate::application::gpu_scheduler::GpuProbe;
+use crate::application::gpu_scheduler::{GpuProbe, MIN_FREE_VRAM_MIB};
 
 /// Runs the VRAM query. Kept injectable so tests never spawn a real process.
 pub trait CommandRunner: Send + Sync {
@@ -88,4 +89,126 @@ fn parse_min_free_vram_mib(output: &str) -> Option<u64> {
         .collect::<Option<Vec<u64>>>()?
         .into_iter()
         .min()
+}
+
+/// Unloads models the local Ollama server keeps resident but idle.
+pub trait IdleModelEvictor: Send + Sync {
+    /// Returns how many models were unloaded.
+    fn evict_idle_models(&self) -> io::Result<usize>;
+}
+
+/// Measures free VRAM and, when it is below the admission floor, evicts idle
+/// Ollama models and measures again.
+///
+/// Ollama keeps a model resident after a request (`keep_alive`). The pipeline
+/// alternates OCR and VLM models on one small GPU, so a resident model from
+/// the previous request would make every later preflight fail. The scheduler
+/// admits one GPU request at a time and this gateway is the only Ollama
+/// client, so a resident model is idle at admission and safe to unload. VRAM
+/// is always re-measured after eviction: Ollama's own `size_vram` is not
+/// reliable with the llama-server runner. A failed `nvidia-smi` probe (0 MiB)
+/// stays fail-closed, and a failed eviction keeps the first measurement.
+pub struct EvictingVramProbe<P, E> {
+    free: P,
+    evictor: E,
+}
+
+impl<P: GpuProbe, E: IdleModelEvictor> EvictingVramProbe<P, E> {
+    pub const fn new(free: P, evictor: E) -> Self {
+        Self { free, evictor }
+    }
+}
+
+impl<P: GpuProbe, E: IdleModelEvictor> GpuProbe for EvictingVramProbe<P, E> {
+    fn free_vram_mib(&self) -> u64 {
+        let free = self.free.free_vram_mib();
+        if free == 0 || free >= MIN_FREE_VRAM_MIB {
+            return free;
+        }
+        match self.evictor.evict_idle_models() {
+            Ok(0) => free,
+            Ok(_) => self.free.free_vram_mib(),
+            Err(error) => {
+                warn!(error = %error, "evicting idle Ollama models failed; using first VRAM reading");
+                free
+            }
+        }
+    }
+}
+
+/// Model names from a `GET /api/ps` body.
+pub fn parse_ollama_ps_names(body: &str) -> Option<Vec<String>> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value
+        .get("models")?
+        .as_array()?
+        .iter()
+        .map(|model| {
+            model
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// Unloads via `POST /api/generate {"model": .., "keep_alive": 0}` and waits
+/// until `/api/ps` is empty. Called from the scheduler's blocking probe
+/// thread, so it drives the async client on the current runtime.
+pub struct OllamaIdleEvictor {
+    base_url: String,
+    client: reqwest::Client,
+}
+
+impl OllamaIdleEvictor {
+    pub fn new(base_url: &str, client: reqwest::Client) -> Self {
+        Self {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            client,
+        }
+    }
+
+    async fn resident(&self) -> io::Result<Vec<String>> {
+        let body = self
+            .client
+            .get(format!("{}/api/ps", self.base_url))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(io::Error::other)?
+            .text()
+            .await
+            .map_err(io::Error::other)?;
+        parse_ollama_ps_names(&body)
+            .ok_or_else(|| io::Error::other("unparsable Ollama /api/ps response"))
+    }
+
+    async fn evict(&self) -> io::Result<usize> {
+        let models = self.resident().await?;
+        for model in &models {
+            self.client
+                .post(format!("{}/api/generate", self.base_url))
+                .json(&serde_json::json!({ "model": model, "keep_alive": 0 }))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(io::Error::other)?;
+        }
+        for _ in 0..20 {
+            if self.resident().await?.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Ok(models.len())
+    }
+}
+
+impl IdleModelEvictor for OllamaIdleEvictor {
+    fn evict_idle_models(&self) -> io::Result<usize> {
+        let handle = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
+        handle.block_on(self.evict())
+    }
 }

@@ -179,3 +179,110 @@ async fn nvidia_smi_probe_fails_closed_when_query_fails_or_is_unparsable() {
         );
     }
 }
+
+mod idle_eviction {
+    use std::io;
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use vision_assistant::adapters::outgoing::gpu::{
+        EvictingVramProbe, IdleModelEvictor, parse_ollama_ps_names,
+    };
+    use vision_assistant::application::gpu_scheduler::{GpuProbe, GpuScheduler, MIN_FREE_VRAM_MIB};
+
+    /// Returns queued readings in order, repeating the last one.
+    struct Readings(Mutex<Vec<u64>>);
+
+    impl GpuProbe for Readings {
+        fn free_vram_mib(&self) -> u64 {
+            let mut values = self.0.lock().unwrap();
+            if values.len() > 1 {
+                values.remove(0)
+            } else {
+                values[0]
+            }
+        }
+    }
+
+    fn readings(values: &[u64]) -> Readings {
+        Readings(Mutex::new(values.to_vec()))
+    }
+
+    struct Evictor {
+        result: Result<usize, ()>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl IdleModelEvictor for Evictor {
+        fn evict_idle_models(&self) -> io::Result<usize> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.result.map_err(|()| io::Error::other("ollama down"))
+        }
+    }
+
+    fn evictor(result: Result<usize, ()>) -> (Evictor, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            Evictor {
+                result,
+                calls: calls.clone(),
+            },
+            calls,
+        )
+    }
+
+    #[tokio::test]
+    async fn an_idle_resident_model_is_evicted_and_vram_remeasured() {
+        // Observed on RTX 5060: 1635 MiB free with gemma4 idle, 6828 MiB after unload.
+        let (evict, calls) = evictor(Ok(1));
+        let probe = EvictingVramProbe::new(readings(&[1635, 6828]), evict);
+
+        let scheduler = GpuScheduler::with_probe(1, Arc::new(probe));
+        assert_eq!(scheduler.try_run(|| async { 7 }).await.unwrap(), 7);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn enough_free_vram_never_evicts() {
+        let (evict, calls) = evictor(Ok(1));
+        let probe = EvictingVramProbe::new(readings(&[MIN_FREE_VRAM_MIB]), evict);
+        assert_eq!(probe.free_vram_mib(), MIN_FREE_VRAM_MIB);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn failed_or_empty_eviction_keeps_the_first_reading() {
+        let (evict, _) = evictor(Err(()));
+        assert_eq!(
+            EvictingVramProbe::new(readings(&[1635, 9999]), evict).free_vram_mib(),
+            1635
+        );
+        let (evict, _) = evictor(Ok(0));
+        assert_eq!(
+            EvictingVramProbe::new(readings(&[1635, 9999]), evict).free_vram_mib(),
+            1635
+        );
+    }
+
+    #[test]
+    fn a_failed_nvidia_smi_probe_stays_fail_closed() {
+        let (evict, calls) = evictor(Ok(1));
+        assert_eq!(
+            EvictingVramProbe::new(readings(&[0, 9999]), evict).free_vram_mib(),
+            0
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn ollama_ps_model_names_are_parsed() {
+        let body = r#"{"models":[{"name":"gemma4:e4b","size_vram":373565684}]}"#;
+        assert_eq!(parse_ollama_ps_names(body).unwrap(), vec!["gemma4:e4b"]);
+        assert_eq!(
+            parse_ollama_ps_names(r#"{"models":[]}"#).unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(parse_ollama_ps_names("not json").is_none());
+    }
+}

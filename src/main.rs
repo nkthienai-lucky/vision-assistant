@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use vision_assistant::adapters::inbound::http::routes::{AppState, router_with_state_and_token};
-use vision_assistant::adapters::outgoing::gpu::NvidiaSmiProbe;
+use vision_assistant::adapters::outgoing::gpu::{
+    EvictingVramProbe, NvidiaSmiProbe, OllamaIdleEvictor,
+};
 use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
 use vision_assistant::adapters::outgoing::provider::ollama::OllamaProvider;
 use vision_assistant::adapters::outgoing::telemetry::init_logging;
@@ -51,7 +53,7 @@ async fn main() {
         .build()
         .expect("failed to build the HTTP client");
     let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, client.clone());
-    let vlm = OllamaProvider::new(config.ollama_base_url, vlm_model, client);
+    let vlm = OllamaProvider::new(config.ollama_base_url.clone(), vlm_model, client.clone());
     let pipeline = ExtractionPipeline::new(
         ProviderKind::Ollama,
         ocr,
@@ -63,7 +65,10 @@ async fn main() {
         tracing::warn!("DEV_GPU_PREFLIGHT_FAIL_OPEN is set; VRAM preflight is disabled");
         Arc::new(StaticProbe::new(u64::MAX))
     } else {
-        Arc::new(NvidiaSmiProbe::new())
+        Arc::new(EvictingVramProbe::new(
+            NvidiaSmiProbe::new(),
+            OllamaIdleEvictor::new(&config.ollama_base_url, client.clone()),
+        ))
     };
     let scheduler = GpuScheduler::with_probe(1, probe);
     let app = router_with_state_and_token(AppState::new(pipeline, scheduler), config.auth_token);
