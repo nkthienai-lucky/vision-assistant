@@ -148,3 +148,41 @@ describe("private analysis options", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("GPU đang bận"));
   });
 });
+
+describe("private analysis usability", () => {
+  it("rejects a non-image file before sending anything", async () => {
+    const fetch = stubGateway(VALID_RESULT);
+    render(<App />);
+    selectPrivateFile(new File(["# notes"], "README.md", { type: "text/markdown" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("Chỉ nhận ảnh PNG, JPEG hoặc WEBP"),
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("tells the user analysis is running and may take a while", async () => {
+    let resolve: (value: Response) => void = () => {};
+    const fetch = vi.fn().mockReturnValue(new Promise<Response>((r) => { resolve = r; }));
+    vi.stubGlobal("fetch", fetch);
+    render(<App />);
+    selectPrivateFile(pngFile());
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Đang phân tích"));
+    resolve({ ok: true, status: 200, json: async () => VALID_RESULT } as Response);
+    await waitFor(() => expect(screen.getByText("Kết quả local")).toBeTruthy());
+  });
+
+  it("keeps cloud edge settings out of the private tab", () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    expect(screen.queryByLabelText("Edge URL (Worker)")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Demo mẫu" }));
+    expect(screen.getByLabelText("Edge URL (Worker)")).toBeTruthy();
+  });
+
+  it("shows latency in seconds", async () => {
+    stubGateway({ ...VALID_RESULT, latency_ms: 8292 });
+    render(<App />);
+    selectPrivateFile(pngFile());
+    await waitFor(() => expect(screen.getByText("8,3 giây")).toBeTruthy());
+  });
+});

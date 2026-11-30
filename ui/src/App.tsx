@@ -9,7 +9,17 @@ import {
   type JobStatus,
   type Verification,
 } from "./api";
-import { describeWarning, errorMessage, formatAmount, formatDate, reviewBadge } from "./format";
+import {
+  describeWarning,
+  errorMessage,
+  formatAmount,
+  formatDate,
+  formatSeconds,
+  reviewBadge,
+} from "./format";
+
+/** The gateway decodes only these; anything else would fail after upload. */
+const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 
 type Tab = "demo" | "private";
 
@@ -90,6 +100,9 @@ export default function App() {
       if (!file) {
         throw new Error("Chưa chọn tệp.");
       }
+      if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
+        throw new Error("Chỉ nhận ảnh PNG, JPEG hoặc WEBP.");
+      }
       if (file.size > 25 * 1024 * 1024) {
         throw new Error("Ảnh vượt quá giới hạn 25 MiB.");
       }
@@ -144,21 +157,6 @@ export default function App() {
         </p>
       </header>
 
-      <section className="settings">
-        <label>
-          Edge URL (Worker)
-          <input value={edgeUrl} onChange={(event) => setEdgeUrl(event.target.value)} />
-        </label>
-        <label>
-          Edge API token (chỉ giữ trong bộ nhớ)
-          <input
-            type="password"
-            value={token}
-            autoComplete="off"
-            onChange={(event) => setToken(event.target.value)}
-          />
-        </label>
-      </section>
 
       <nav className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === "demo"} onClick={() => switchTab("demo")}>
@@ -174,6 +172,21 @@ export default function App() {
           <p className="badge" role="note">
             Sample demo — no private uploads
           </p>
+          <div className="settings">
+            <label>
+              Edge URL (Worker)
+              <input value={edgeUrl} onChange={(event) => setEdgeUrl(event.target.value)} />
+            </label>
+            <label>
+              Edge API token (chỉ giữ trong bộ nhớ)
+              <input
+                type="password"
+                value={token}
+                autoComplete="off"
+                onChange={(event) => setToken(event.target.value)}
+              />
+            </label>
+          </div>
           <label>
             Ảnh mẫu
             <select value={sampleId} onChange={(event) => setSampleId(event.target.value)}>
@@ -198,7 +211,8 @@ export default function App() {
       ) : (
         <section className="panel">
           <p className="badge badge-info" role="note">
-            Tài liệu riêng tư — local strict, không rời máy này. Proxy dùng gateway loopback tại 127.0.0.1:8080 mặc định; quản trị viên có thể đổi GATEWAY_PROXY_TARGET trong cấu hình server (chỉ địa chỉ loopback).
+            Tài liệu riêng tư — ảnh chỉ được xử lý trên máy này, không gửi lên cloud. Gateway:
+            127.0.0.1:8080 (đổi bằng biến GATEWAY_PROXY_TARGET khi chạy npm run dev).
           </p>
           <label>
             Loại chứng từ
@@ -229,6 +243,12 @@ export default function App() {
           <button disabled={busy} onClick={runPrivate}>
             Phân tích local
           </button>
+          {busy ? (
+            <p className="badge badge-info" role="status" aria-live="polite">
+              Đang phân tích… thường 10–25 giây; lần đầu có thể tới khoảng 1 phút khi nạp
+              model{verify ? ", đối chiếu OCR thêm khoảng 20 giây" : ""}.
+            </p>
+          ) : null}
           {!privateSupported ? (
             <p className="error" role="status">
               Bản build tĩnh không hỗ trợ gateway có xác thực. Chạy UI bằng <code>npm run dev</code> để dùng proxy cục bộ.
@@ -258,8 +278,8 @@ export default function App() {
           <dl>
             <dt>Model</dt>
             <dd>{result.model}</dd>
-            <dt>Latency</dt>
-            <dd>{result.latency_ms} ms</dd>
+            <dt>Thời gian xử lý</dt>
+            <dd>{formatSeconds(result.latency_ms)}</dd>
             <dt>Nhà cung cấp</dt>
             <dd>{String(fields.supplier_name ?? "—")}</dd>
             <dt>Mã số thuế</dt>

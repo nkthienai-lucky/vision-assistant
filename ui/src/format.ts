@@ -120,3 +120,8 @@ const ERROR_MESSAGES: Record<string, string> = {
 export function errorMessage(code: string): string {
   return ERROR_MESSAGES[code] ?? code;
 }
+
+/** Milliseconds as Vietnamese seconds with one decimal, e.g. 8292 -> "8,3 giây". */
+export function formatSeconds(ms: number): string {
+  return `${(ms / 1000).toFixed(1).replace(".", ",")} giây`;
+}
