@@ -314,3 +314,18 @@ async fn ollama_output_cut_at_the_token_limit_is_reported_as_truncated() {
         .unwrap_err();
     assert!(matches!(error, ProviderError::Truncated(_)), "{error:?}");
 }
+
+#[tokio::test]
+async fn default_options_leave_room_for_thinking_models() {
+    // The UI sends no options. Thinking models used up to 3436 tokens on a
+    // receipt, so the default budget must not cut the JSON answer.
+    let server = mock_server_with_response(r#"{"message":{"content":"{}"},"done":true}"#, |when| {
+        when.body_includes(r#""num_predict":5120"#)
+            .body_includes(r#""num_ctx":8192"#)
+    })
+    .await;
+    let provider = ollama_provider(server.base_url());
+    let mut request = document_extraction_request_with_schema();
+    request.options = Default::default();
+    provider.analyze(request).await.unwrap();
+}

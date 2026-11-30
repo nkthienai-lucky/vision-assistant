@@ -40,7 +40,8 @@ impl Default for GenerationOptions {
     fn default() -> Self {
         Self {
             temperature: 0.0,
-            max_tokens: 512,
+            // Room for thinking models; see the Ollama provider default.
+            max_tokens: 5120,
             num_ctx: 8192,
         }
     }

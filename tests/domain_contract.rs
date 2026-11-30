@@ -18,7 +18,7 @@ fn deserialize_analyze_request_applies_generation_defaults() {
     }"#;
     let request = serde_json::from_str::<AnalyzeRequest>(body).expect("valid request");
     assert_eq!(request.options.temperature, 0.0);
-    assert_eq!(request.options.max_tokens, 512);
+    assert_eq!(request.options.max_tokens, 5120);
     assert_eq!(request.options.num_ctx, 8192);
     assert_eq!(request.schema_id, None);
 }
@@ -31,7 +31,7 @@ fn deserialize_empty_options_uses_contract_defaults() {
     }"#;
     let request = serde_json::from_str::<AnalyzeRequest>(body).expect("valid request");
     assert_eq!(request.options.temperature, 0.0);
-    assert_eq!(request.options.max_tokens, 512);
+    assert_eq!(request.options.max_tokens, 5120);
     assert_eq!(request.options.num_ctx, 8192);
 }
 

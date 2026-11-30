@@ -18,7 +18,10 @@ use crate::domain::validator::schema_json;
 const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
 const DEFAULT_NUM_CTX: u32 = 8192;
-const DEFAULT_MAX_TOKENS: u32 = 256;
+// Thinking models (gemma4, qwen3.5) reason before answering: measured up to
+// 3436 tokens for one receipt. Prompt (image + OCR + schema) stays under ~2400
+// tokens, so 5120 fits inside DEFAULT_NUM_CTX.
+const DEFAULT_MAX_TOKENS: u32 = 5120;
 const DEFAULT_TEMPERATURE: f32 = 0.0;
 const DEFAULT_KEEP_ALIVE: &str = "10m";
 
