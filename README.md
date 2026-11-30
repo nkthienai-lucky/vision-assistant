@@ -12,9 +12,10 @@ mất khoảng 1–2 phút).
 - **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
 - **Inference:** Ollama / llama-server (local); demo công khai chạy **cùng gateway
   Rust + Ollama + gemma4:e4b** trong container Modal GPU (`modal/gateway_app.py`).
-- **Pipeline v2:** VLM (`gemma4:e4b`) đọc thẳng ảnh đã chuẩn hoá → JSON theo schema
-  (grammar ép đủ khoá) → validator. Tuỳ chọn `verify`: OCR (`glm-ocr`) đối chiếu
-  từng trường để bắt mâu thuẫn.
+- **Pipeline v3:** VLM (`gemma4:e4b`) đọc thẳng ảnh đã chuẩn hoá → JSON theo schema
+  (grammar ép đủ khoá) → validator. `verify` (mặc định trong UI): lượt đọc nhanh không
+  suy luận, OCR (`glm-ocr`) đối chiếu tổng tiền / tiền hàng / thuế / MST / ngày / tên,
+  chỉ đọc lại có suy luận khi có cờ. Response có `vlm_passes` (1 hoặc 2).
 - **Validation:** JSON Schema v1 + business rules, mọi output có `needs_review`
   và `verification` (`not_verified` / `ocr_corroborated`).
 
@@ -26,10 +27,11 @@ Browser (ui/) ──► Worker (edge/) ──► D1 (job state) ──► Queue 
                        ├─► R2 presigned PUT ──┘
                        └─► private Axum gateway (Rust)
                               preprocess (EXIF xoay, thu về cạnh dài 2048 px)
-                                 └─► VLM gemma4 (1 model thường trú trên GPU)
-                                        └─► validator schema v1 + luật nghiệp vụ
-                                               └─► [verify=true] OCR glm-ocr → đối chiếu
-                                                    tổng tiền / MST / ngày / tên / tiền tệ
+                                 ├─► verify=false: VLM gemma4 (có suy luận) → validator
+                                 └─► verify=true:  VLM gemma4 (không suy luận)
+                                        └─► OCR glm-ocr (1536 px) → validator + đối chiếu
+                                               └─► có cờ? VLM có suy luận → đối chiếu lại
+                                  (gemma4 + glm-ocr cùng thường trú: 7.8 GB / 8 GB)
 Demo công khai (sample-only):
 Browser ──► Worker vision-assistant-demo (UI tĩnh + /v1/demo/*)
                └─► Modal GPU container: gateway Rust + Ollama (gemma4 + glm-ocr)
@@ -67,12 +69,14 @@ với Cloudflare dùng `wrangler secret put` (xem `edge/wrangler.jsonc`).
 
 ## Chạy local
 
-Terminal 1 — start Ollama in the foreground with the one-model-at-a-time settings
-(these must be set in this shell before startup):
+Terminal 1 — start Ollama in the foreground. gemma4 (4.7 GB) and glm-ocr (3.1 GB)
+fit together on an 8 GB card (7.8 GB measured), so verify mode never swaps models.
+Use `1` instead of `2` only when another program needs the GPU (verify then swaps
+models and gets slower, see "Đánh giá"):
 
 ```bash
-export OLLAMA_MAX_LOADED_MODELS=1
-export OLLAMA_NUM_PARALLEL=1
+export OLLAMA_MAX_LOADED_MODELS=2
+export OLLAMA_NUM_PARALLEL=1   # parallel requests on one GPU were 5x slower per token
 ollama serve
 ```
 
@@ -85,7 +89,9 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # export GATEWAY_AUTH_TOKEN='your-local-development-token'
 ollama list  # cần gemma4:e4b và glm-ocr:latest
 # Chọn theo benchmark 2026-11-30 (xem "Đánh giá"): gemma4 đọc thẳng ảnh đúng 95.7%
-# trường, p50 8.3 s; glm-ocr chỉ dùng khi request bật verify.
+# trường; verify (mặc định trong UI) p50 7.2 s nhờ đọc nhanh + OCR đối chiếu.
+# Tuỳ chọn: VLM_KEEP_ALIVE (mặc định 30m), VLM_THINK=true|false (ép chế độ suy
+# luận), VLM_STRATEGY=single (tắt adaptive), GATEWAY_WARMUP=0 (không nạp sẵn model).
 export VLM_MODEL=gemma4:e4b
 export OCR_MODEL=glm-ocr:latest
 # Rust does not automatically load .env; keep both model IDs explicit here.
@@ -164,15 +170,21 @@ URL: https://vision-assistant-demo.khackho01125.workers.dev
 - **Khởi động:** mở tab demo gọi `GET /v1/demo/status` để đánh thức GPU; UI báo
   “GPU đang khởi động” và hỏi lại mỗi 5 s.
 
-Đo thật qua URL công khai (2026-11-30):
+Đo thật qua URL công khai (2026-11-30, pipeline v3, GPU T4):
 
 | Trường hợp | Thời gian người dùng chờ |
 |---|---|
-| Container lạnh: `/health` lên | 18 s |
-| Lượt phân tích đầu tiên (nạp weights từ image) | ~110 s |
-| GPU đã nóng, biên lai | 4–6 s |
-| GPU đã nóng, hoá đơn chụp nghiêng | 10–12 s |
-| GPU đã nóng, hoá đơn + verify OCR | 15–19 s |
+| Container lạnh lần đầu → sẵn sàng (đọc weights vào page cache, nạp 2 model, chạy thử để CUDA biên dịch kernel) | 162 s |
+| Container lạnh các lần sau (cache JIT đã có trên Volume) | 29 s |
+| Lượt phân tích đầu tiên sau khi sẵn sàng | 19–25 s (trước tối ưu: 88–110 s) |
+| GPU nóng, biên lai, verify | 3.3–4.7 s (trước: 4–6 s) |
+| GPU nóng, hoá đơn, verify | 8.1–11.7 s (trước: 15–19 s) |
+| GPU nóng, hoá đơn, không verify (một lượt có suy luận) | 11.4 s |
+
+Container mở cổng chỉ sau khi hai model đã nóng, nên “GPU sẵn sàng” trên UI nghĩa là
+request sẽ nhanh. Cache JIT của CUDA nằm trên Modal Volume
+`vision-assistant-cuda-cache`, nên các lần khởi động sau không phải biên dịch lại
+(Modal tự chọn L4/A10G/T4; chưa kiểm tra hai lần đo trên có cùng loại GPU không).
 
 Thỉnh thoảng một request bị giữ ở proxy Modal lâu hơn (đã gặp 24 s, và
 100–145 s ngay sau khi deploy lại); Worker trả lỗi rõ ràng, không treo vô hạn
@@ -279,16 +291,53 @@ pipeline, không phải chất lượng trên chứng từ thật**. Đo ngày 2
 8 GB (WSL2), Ollama 0.40.14, 3 request khởi động không tính, không có tiến trình khác
 dùng GPU trong lúc đo (script kiểm tra model lạ được nạp).
 
-| Cấu hình | Trường đúng | p50 | p95 | VRAM đỉnh | Ghi chú |
+| Cấu hình | Trường đúng | p50 | p95 | Mean | Ghi chú |
 |---|---|---|---|---|---|
-| **v2: gemma4:e4b đọc ảnh (mặc định)** | **95.7%** | **8.3 s** | **11.0 s** | 5.2 GB | 0 lần đổi model |
-| v2 + `verify` (glm-ocr đối chiếu) | 95.7% | 20.9 s | 24.2 s | 5.2 GB | +2 lần đổi model/ảnh |
-| v1: glm-ocr text → gemma4 | 81.4% | 19.7 s (TB) | — | 5.2 GB | pipeline cũ |
-| glm-ocr tự trích JSON | 45% | 2.9 s | 3.2 s | 2.9 GB | sai dấu, chép tiêu đề làm tên |
-| qwen3.5:9b (OCR text → VLM) | — | ~100 s | — | 6.7 GB | 12% chạy CPU; suy nghĩ tới 3436 token; dừng đo vì quá chậm |
+| **v3 `verify` adaptive (mặc định UI)** | **95.7%** | **7.3 s** | 21.0 s | 9.2 s | đọc nhanh + OCR; 4/20 ảnh đọc lại có suy luận; 1 cờ, 0 cờ sai |
+| v3 một lượt có suy luận (`verify=false`) | 95.7% | 8.4 s | 16.9 s | 8.5 s | = v2 mặc định |
+| v3 `verify` adaptive, `OLLAMA_MAX_LOADED_MODELS=1` | 95.7% | 14.5 s | 34.8 s | 17.9 s | phải đổi model mỗi ảnh |
+| v2 `verify` (đổi model mỗi ảnh) | 95.7% | 20.9 s | 24.2 s | — | trước tối ưu |
+| chỉ đọc nhanh, không OCR (`VLM_THINK=false`) | 94.3% | 3.4 s | 4.5 s | 2.7 s | **không an toàn**: 2 lỗi số không bị gắn cờ |
+| v1: glm-ocr text → gemma4 | 81.4% | 19.7 s (TB) | — | — | pipeline cũ |
+| glm-ocr tự trích JSON | 45% | 2.9 s | 3.2 s | — | sai dấu, chép tiêu đề làm tên |
+| qwen3.5:9b (OCR text → VLM) | — | ~100 s | — | — | 12% chạy CPU; dừng đo vì quá chậm |
 
-Theo slice (mặc định): clean 96.4%, phone_skew 96.4%, small_text_table 96.4%,
-public_sample 92.9%. CER trung bình các trường chữ 0.003, lỗi dấu 0.0105.
+VRAM: gemma4 4.7 GB, cả hai model thường trú 7.8 GB / 8.15 GB.
+
+### Tối ưu pipeline v3 (đo 2026-11-30)
+
+Đo từng bước bằng cách gửi đúng request của gateway tới Ollama (`load_duration`,
+`prompt_eval_*`, `eval_*`) trên RTX 5060:
+
+| Bước (invoice-01, 1448×2048) | Thời gian | Kết luận |
+|---|---|---|
+| Nạp model khi nguội | 46 s | bottleneck lớn nhất với người dùng → nạp sẵn khi khởi động, `keep_alive` 30 phút |
+| Prefill (1564 token ảnh + prompt) | 0.24–1.4 s | không đáng tối ưu |
+| Decode | 8.0 s / 1193 token | ~60% là phần "suy nghĩ" ẩn |
+| Overhead gateway (decode, resize, JSON) | 0.04–0.31 s | ~3%, giữ nguyên |
+| OCR (glm-ocr) ở 2048 px | ~10 s, 4048 token ảnh | giảm còn 1536 px: nhanh hơn 39%, vẫn đọc đủ 11/11 tổng tiền/MST |
+
+Tốc độ decode 150–185 token/s đã gần trần băng thông bộ nhớ của card (Ollama tự dùng
+flash attention và speculative decoding MTP), nên cách duy nhất để nhanh hơn là
+**sinh ít token hơn**. Thiết kế v3:
+
+1. `verify=true`: lượt đầu **tắt suy luận** (`think:false`, nhanh ~2.5 lần), sau đó
+   OCR 1536 px đối chiếu tổng tiền, MST, ngày, tên, tiền tệ. Chỉ khi có cờ mới đọc lại
+   **có suy luận** và đối chiếu lại với cùng văn bản OCR (không chạy OCR lần hai).
+2. `verify=false`: một lượt có suy luận. Tắt suy luận mà không có OCR là không an toàn:
+   model đọc sai tổng tiền (invoice-11) và bỏ trống MST (invoice-09) mà validator
+   không phát hiện được.
+3. Cả hai model thường trú (`OLLAMA_MAX_LOADED_MODELS=2`); preflight VRAM không còn gỡ
+   model của chính gateway khi cả hai đã nằm sẵn trên GPU (trước đây sẽ gỡ và nạp lại
+   mỗi request).
+4. Đối chiếu chặt hơn và ít cờ sai hơn: tổng tiền, cộng tiền hàng và tiền thuế đều phải
+   có trong văn bản OCR; MST bị bỏ trống mà OCR thấy thì gắn cờ; tên chấp nhận từ lệch
+   1 ký tự do OCR ("Kờ THUẾT" cho "KỸ THUẬT").
+5. Chạy song song VLM + OCR trên cùng GPU đã thử và bỏ: decode tụt từ 182 xuống
+   34 token/s, tổng thời gian dài hơn chạy tuần tự.
+
+Theo slice (adaptive verify): clean 94.6%, phone_skew 96.4%, small_text_table 100%,
+public_sample 92.9%. CER trung bình các trường chữ 0.007, lỗi dấu 0.012.
 
 **Ví dụ đúng / sai (gemma4, mặc định):**
 - Đúng: invoice-01 — cả 7 trường, kể cả MST `9954124031`, số HĐ `3938761`, tổng
@@ -302,8 +351,9 @@ public_sample 92.9%. CER trung bình các trường chữ 0.003, lỗi dấu 0.0
 
 **Chế độ `verify` (đối chiếu OCR):** gắn cờ 1/20 (đúng là lỗi thật, ở trên), 0 cờ sai.
 Nó **không** bắt được 6 lỗi dấu: glm-ocr sai dấu tiếng Việt nhiều hơn gemma4 (WER ~40%),
-nên tên chỉ được đối chiếu ở mức chữ cái. `verify` có ích để bắt số bị bịa (tổng, MST,
-ngày) — trên bộ này gemma4 không bịa số nào — và tốn thêm ~12 s/ảnh. Mặc định tắt.
+nên tên chỉ được đối chiếu ở mức chữ cái (chấp nhận từ lệch 1 ký tự). `verify` bắt số
+bị đọc sai (tổng, tiền hàng, thuế, MST, ngày) và từ v3 là chế độ mặc định trong UI vì
+nó cho phép lượt đầu bỏ suy luận (xem "Tối ưu pipeline v3").
 
 Những lỗi đã tìm và sửa nhờ chạy thật (mỗi lỗi có test): JSON bị cắt vì model "suy
 nghĩ" vượt `max_tokens`; VRAM preflight từ chối mọi request sau request đầu; model đặt
@@ -348,8 +398,9 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
 - **Chỉ có smoke dataset tổng hợp:** chưa có bộ chứng từ thật có nhãn, nên chưa tuyên bố chất lượng trên dữ liệu thật.
 - **Dấu tiếng Việt trong tên:** lỗi còn lại duy nhất của gemma4 trên bộ smoke; OCR
   verify không bắt được loại lỗi này. Người dùng cần nhìn lại tên nhà cung cấp.
-- **`verify` tốn ~12 s:** card 8 GB không chứa cùng lúc gemma4 (5.2 GB) và glm-ocr
-  (2.9 GB), nên mỗi request verify phải đổi model hai lần.
+- **`verify` cần hai model cùng thường trú:** vừa khít 7.8 GB / 8 GB. Nếu GPU dùng chung
+  (phải đặt `OLLAMA_MAX_LOADED_MODELS=1`), mỗi request verify đổi model và p50 tăng
+  lên 14.5 s. Ảnh bị gắn cờ tốn thêm một lượt suy luận (~19–28 s tổng).
 - **PDF chưa nối:** `pipeline/pdf.rs` có helper text-layer nhưng `validate_and_decode`
   trả lỗi rõ ràng `PdfNotWired`; UI chỉ nhận ảnh.
 - **Demo chỉ là ảnh mẫu:** demo công khai không nhận ảnh của khách. Luồng job
@@ -361,12 +412,11 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
 - **Chữ nhỏ / bảng nhiều cột:** DPI phải ≥ 200; dưới ngưỡng đó dấu tiếng Việt
   mất trước khi model thấy.
 - **Đếm và suy luận số học:** VLM đếm kém; không dùng cho bài toán đếm.
-- **VRAM:** RTX 5060 8GB, một request GPU tại một thời điểm; model 6–7GB không
-  coexist với model khác. Admission fail-closed. Đặt `OLLAMA_MAX_LOADED_MODELS=1`
-  và `OLLAMA_NUM_PARALLEL=1` để Ollama không giữ nhiều model/request cùng lúc (xem
-  `.env.example`).
-- **Modal cold start:** ~18 s để container lên, ~110 s cho lượt phân tích đầu
-  (nạp 6.6 GB weights); sau đó 4–19 s. GPU tự tắt sau 2 phút rảnh.
+- **VRAM:** RTX 5060 8GB, một request GPU tại một thời điểm (chạy song song chậm hơn
+  tuần tự). Admission fail-closed. Đặt `OLLAMA_MAX_LOADED_MODELS=2` và
+  `OLLAMA_NUM_PARALLEL=1` (xem `.env.example`).
+- **Modal cold start:** 162 s lần đầu, 29 s các lần sau (cache JIT CUDA) tới khi
+  sẵn sàng; lượt đầu 19–25 s, sau đó 3–12 s. GPU tự tắt sau 2 phút rảnh.
 - **Dấu tiếng Việt:** rủi ro cao nhất ở tiền và ngày; `diacritic_error_rate`
   tồn tại để đo đúng lỗi này.
 - **Queue consumer chưa có:** message mang id; chỉ cần cho luồng upload riêng

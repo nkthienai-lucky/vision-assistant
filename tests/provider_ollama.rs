@@ -1,6 +1,8 @@
 use httpmock::When;
 use httpmock::prelude::*;
-use vision_assistant::adapters::outgoing::provider::ollama::{OllamaConfig, OllamaProvider};
+use vision_assistant::adapters::outgoing::provider::ollama::{
+    OllamaConfig, OllamaProvider, normalize_keep_alive,
+};
 use vision_assistant::domain::model::{
     AnalyzeRequest, GenerationOptions, ImageInput, PrivacyMode, VisionTask,
 };
@@ -184,6 +186,7 @@ async fn ollama_request_uses_configured_generation_options() {
         max_tokens: 16,
         temperature: 0.3,
         keep_alive: "5m".to_owned(),
+        think: None,
     };
     let provider = OllamaProvider::with_config(
         server.base_url(),
@@ -209,6 +212,7 @@ async fn ollama_request_options_override_config_and_keep_unset_defaults() {
         max_tokens: 16,
         temperature: 0.3,
         keep_alive: "5m".to_owned(),
+        think: None,
     };
     let provider = OllamaProvider::with_config(
         server.base_url(),
@@ -404,4 +408,50 @@ async fn structured_format_pins_every_schema_key() {
     request.schema_id = Some("invoice_v1".to_owned());
     provider.analyze(request).await.unwrap();
     mock.assert();
+}
+
+#[tokio::test]
+async fn ollama_request_sends_think_switch_when_configured() {
+    let server =
+        mock_server_with_response(r#"{"message":{"content":"answer"},"done":true}"#, |when| {
+            when.body_includes(r#""think":false"#)
+        })
+        .await;
+    let config = OllamaConfig {
+        think: Some(false),
+        ..OllamaConfig::default()
+    };
+    let provider = OllamaProvider::with_config(
+        server.base_url(),
+        "gemma4:e4b".to_owned(),
+        reqwest::Client::new(),
+        config,
+    );
+    provider.analyze(image_question_request()).await.unwrap();
+}
+
+#[tokio::test]
+async fn ollama_request_omits_think_by_default() {
+    let server =
+        mock_server_with_response(r#"{"message":{"content":"answer"},"done":true}"#, |when| {
+            when.is_true(|request| {
+                !String::from_utf8_lossy(request.body_ref()).contains("\"think\"")
+            })
+        })
+        .await;
+    let provider = OllamaProvider::new(
+        server.base_url(),
+        "gemma4:e4b".to_owned(),
+        reqwest::Client::new(),
+    );
+    provider.analyze(image_question_request()).await.unwrap();
+}
+
+#[test]
+fn bare_number_keep_alive_gets_a_seconds_unit() {
+    // Ollama rejects the string "-1" with HTTP 400 (seen on the Modal demo).
+    assert_eq!(normalize_keep_alive("-1"), "-1s");
+    assert_eq!(normalize_keep_alive("300"), "300s");
+    assert_eq!(normalize_keep_alive("30m"), "30m");
+    assert_eq!(normalize_keep_alive(" -1m "), "-1m");
 }

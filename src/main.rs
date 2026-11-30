@@ -2,10 +2,13 @@ use std::sync::Arc;
 
 use vision_assistant::adapters::inbound::http::routes::{AppState, router_with_state_and_token};
 use vision_assistant::adapters::outgoing::gpu::{
-    EvictingVramProbe, NvidiaSmiProbe, OllamaIdleEvictor,
+    EvictingVramProbe, NvidiaSmiProbe, OllamaIdleEvictor, owned_resident_models,
+    parse_ollama_ps_names,
 };
 use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
-use vision_assistant::adapters::outgoing::provider::ollama::OllamaProvider;
+use vision_assistant::adapters::outgoing::provider::ollama::{
+    OllamaConfig, OllamaProvider, normalize_keep_alive,
+};
 use vision_assistant::adapters::outgoing::telemetry::init_logging;
 use vision_assistant::application::gpu_scheduler::{GpuProbe, GpuScheduler, StaticProbe};
 use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
@@ -29,6 +32,71 @@ fn required_env(name: &str) -> String {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| panic!("{name} must be set explicitly (no silent model default)"))
+}
+
+fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn client_for_warmup() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(VLM_TIMEOUT_SECS))
+        .build()
+        .expect("failed to build the warm-up HTTP client")
+}
+
+/// Loads model weights in the background (an empty generate only loads).
+/// Failure is logged, never fatal: requests still load on demand.
+async fn warm_up(client: reqwest::Client, base_url: String, model: String, keep_alive: String) {
+    let url = format!("{}/api/generate", base_url.trim_end_matches('/'));
+    let started = std::time::Instant::now();
+    let result = client
+        .post(url)
+        .json(&serde_json::json!({ "model": model, "keep_alive": keep_alive }))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status);
+    match result {
+        Ok(_) => tracing::info!(
+            %model,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "model warmed up"
+        ),
+        Err(error) => {
+            tracing::warn!(%model, error = %error, "warm-up failed; first request will load it")
+        }
+    }
+}
+
+/// Whether Ollama currently holds `model` in memory (`/api/ps`).
+async fn model_resident(client: &reqwest::Client, base_url: &str, model: &str) -> bool {
+    let url = format!("{}/api/ps", base_url.trim_end_matches('/'));
+    let Ok(response) = client.get(url).send().await else {
+        return false;
+    };
+    let Ok(body) = response.text().await else {
+        return false;
+    };
+    let resident = parse_ollama_ps_names(&body).unwrap_or_default();
+    !owned_resident_models(&resident, &[model.to_owned()]).is_empty()
+}
+
+/// Optional `VLM_THINK=true|false`; unset keeps the model's own default.
+fn think_from_env() -> Option<bool> {
+    match std::env::var("VLM_THINK")
+        .ok()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        "" => None,
+        other => panic!("VLM_THINK must be true or false, got {other:?}"),
+    }
 }
 
 /// Upper bound for one OCR call (cold load plus a full page).
@@ -65,16 +133,65 @@ async fn main() {
         .timeout(std::time::Duration::from_secs(VLM_TIMEOUT_SECS))
         .build()
         .expect("failed to build the HTTP client");
+    let defaults = OllamaConfig::default();
+    let keep_alive = non_empty_env("VLM_KEEP_ALIVE")
+        .map(|value| normalize_keep_alive(&value))
+        .unwrap_or(defaults.keep_alive.clone());
+    let vlm_config = OllamaConfig {
+        think: think_from_env(),
+        keep_alive: keep_alive.clone(),
+        ..defaults
+    };
+    let adaptive = !matches!(non_empty_env("VLM_STRATEGY").as_deref(), Some("single"));
+    tracing::info!(
+        think = ?vlm_config.think,
+        keep_alive = %keep_alive,
+        adaptive,
+        "VLM generation config"
+    );
     let owned_models = vec![ocr_model.clone(), vlm_model.clone()];
-    let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, ocr_client);
-    let vlm = OllamaProvider::new(config.ollama_base_url.clone(), vlm_model, client.clone());
+    if !matches!(
+        non_empty_env("GATEWAY_WARMUP").as_deref(),
+        Some("0" | "false")
+    ) {
+        // First request otherwise pays the weight load (~46 s measured).
+        // VLM first: Ollama sizes a new model against free VRAM, and loading
+        // gemma4 after glm-ocr was predicted not to fit and evicted the OCR
+        // model, while the reverse order keeps both (7.8 GB on 8 GB). With
+        // OLLAMA_MAX_LOADED_MODELS=1 the OCR load evicts the VLM, so the VLM
+        // (used by every request) is loaded again last.
+        let (client, base_url) = (client_for_warmup(), config.ollama_base_url.clone());
+        let (vlm, ocr) = (vlm_model.clone(), ocr_model.clone());
+        let keep = keep_alive.clone();
+        tokio::spawn(async move {
+            warm_up(client.clone(), base_url.clone(), vlm.clone(), keep.clone()).await;
+            warm_up(client.clone(), base_url.clone(), ocr, keep.clone()).await;
+            if !model_resident(&client, &base_url, &vlm).await {
+                warm_up(client, base_url, vlm, keep).await;
+            }
+        });
+    }
+    let ocr = OcrEngine::new(
+        config.ollama_base_url.clone(),
+        ocr_model.clone(),
+        ocr_client,
+    )
+    .with_keep_alive(keep_alive.clone());
+
+    let vlm = OllamaProvider::with_config(
+        config.ollama_base_url.clone(),
+        vlm_model,
+        client.clone(),
+        vlm_config,
+    );
     let pipeline = ExtractionPipeline::new(
         ProviderKind::Ollama,
         ocr,
         vlm,
         Limits::default(),
         Arc::new(TracingSink),
-    );
+    )
+    .with_adaptive(adaptive);
     let probe: Arc<dyn GpuProbe> = if config.dev_gpu_preflight_fail_open {
         tracing::warn!("DEV_GPU_PREFLIGHT_FAIL_OPEN is set; VRAM preflight is disabled");
         Arc::new(StaticProbe::new(u64::MAX))

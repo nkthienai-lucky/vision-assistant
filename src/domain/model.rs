@@ -34,6 +34,10 @@ pub struct GenerationOptions {
     pub temperature: f32,
     pub max_tokens: u32,
     pub num_ctx: u32,
+    /// Per-call reasoning switch chosen by the pipeline (adaptive passes);
+    /// not part of the public request contract.
+    #[serde(skip)]
+    pub think: Option<bool>,
 }
 
 impl Default for GenerationOptions {
@@ -43,6 +47,7 @@ impl Default for GenerationOptions {
             // Room for thinking models; see the Ollama provider default.
             max_tokens: 5120,
             num_ctx: 8192,
+            think: None,
         }
     }
 }
@@ -102,6 +107,14 @@ pub struct AnalyzeResponse {
     pub needs_review: bool,
     #[serde(default)]
     pub verification: Verification,
+    /// VLM passes used: 1, or 2 when a flagged fast answer was re-read with
+    /// reasoning (adaptive verify mode).
+    #[serde(default = "one_pass")]
+    pub vlm_passes: u8,
+}
+
+const fn one_pass() -> u8 {
+    1
 }
 
 /// Stable identifiers, not evidence of evaluation quality. No model is
@@ -176,6 +189,7 @@ mod tests {
             "latency_ms": 12,
             "needs_review": true,
             "verification": "not_verified",
+            "vlm_passes": 1,
         });
         let response: AnalyzeResponse = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(response.schema_version, "invoice_v1");

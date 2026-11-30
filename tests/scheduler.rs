@@ -212,12 +212,17 @@ mod idle_eviction {
     struct Evictor {
         result: Result<usize, ()>,
         calls: Arc<AtomicUsize>,
+        all_resident: bool,
     }
 
     impl IdleModelEvictor for Evictor {
         fn evict_idle_models(&self) -> io::Result<usize> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.result.map_err(|()| io::Error::other("ollama down"))
+        }
+
+        fn all_owned_models_resident(&self) -> io::Result<bool> {
+            Ok(self.all_resident)
         }
     }
 
@@ -227,6 +232,7 @@ mod idle_eviction {
             Evictor {
                 result,
                 calls: calls.clone(),
+                all_resident: false,
             },
             calls,
         )
@@ -241,6 +247,20 @@ mod idle_eviction {
         let scheduler = GpuScheduler::with_probe(1, Arc::new(probe));
         assert_eq!(scheduler.try_run(|| async { 7 }).await.unwrap(), 7);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn both_models_resident_are_reused_not_evicted() {
+        // OCR + VLM together leave ~300 MiB free on an 8 GB card.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let evict = Evictor {
+            result: Ok(2),
+            calls: calls.clone(),
+            all_resident: true,
+        };
+        let probe = EvictingVramProbe::new(readings(&[328]), evict);
+        assert_eq!(probe.free_vram_mib(), MIN_FREE_VRAM_MIB);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]

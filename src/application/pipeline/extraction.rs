@@ -8,7 +8,9 @@ use std::sync::Arc;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::application::pipeline::preprocess::{Limits, PreprocessError, validate_and_decode};
+use crate::application::pipeline::preprocess::{
+    Limits, PreprocessError, downscale_long_edge, validate_and_decode,
+};
 use crate::domain::model::{
     AnalyzeRequest, AnalyzeResponse, ProviderKind, Verification, VisionTask, audit_remote_consent,
 };
@@ -20,7 +22,9 @@ use crate::domain::validator::{
     ExtractedDocument, SCHEMA_VERSION, ValidationError, parse_amount_text, validate_document,
 };
 
-pub const PIPELINE_VERSION: &str = "v2";
+pub const PIPELINE_VERSION: &str = "v3";
+/// OCR input long edge for verify mode; see `downscale_long_edge`.
+pub const OCR_MAX_LONG_EDGE: u32 = 1536;
 /// Fixed identifier of the extraction prompt template sent to the VLM.
 pub const EXTRACTION_PROMPT_VERSION: &str = "extract-v2";
 
@@ -77,6 +81,14 @@ pub struct ExtractionPipeline<O, V> {
     vlm: V,
     limits: Limits,
     trace: Arc<dyn TraceSink>,
+    adaptive: bool,
+}
+
+/// Outcome of validating (and optionally corroborating) one VLM answer.
+struct Assessment {
+    structured: Option<Value>,
+    warnings: Vec<String>,
+    needs_review: bool,
 }
 
 impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
@@ -93,7 +105,82 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             vlm,
             limits,
             trace,
+            adaptive: true,
         }
+    }
+
+    /// Adaptive verify mode (default on): with `verify=true` the first VLM
+    /// pass skips reasoning and the OCR pass is the safety net; only a flagged
+    /// answer is re-read with reasoning. Off keeps one pass with the
+    /// provider's own reasoning setting.
+    #[must_use]
+    pub fn with_adaptive(mut self, adaptive: bool) -> Self {
+        self.adaptive = adaptive;
+        self
+    }
+
+    async fn read(
+        &self,
+        request: &AnalyzeRequest,
+        image: &crate::application::pipeline::preprocess::DecodedImage,
+        think: Option<bool>,
+    ) -> Result<ProviderOutput, ProviderError> {
+        let mut vlm_request = request.clone();
+        vlm_request.image.bytes.clone_from(&image.bytes);
+        vlm_request.image.mime.clone_from(&image.mime);
+        if think.is_some() {
+            vlm_request.options.think = think;
+        }
+        self.vlm.analyze(vlm_request).await
+    }
+
+    fn assess(
+        output: &ProviderOutput,
+        request: &AnalyzeRequest,
+        ocr_text: Option<&str>,
+    ) -> Result<Assessment, PipelineError> {
+        let value = match &output.structured {
+            Some(value) => value.clone(),
+            None => serde_json::from_str(&output.text).unwrap_or(Value::Null),
+        };
+        let mut assessment = Assessment {
+            structured: Some(value.clone()),
+            warnings: Vec::new(),
+            needs_review: false,
+        };
+        match request.schema_id.as_deref() {
+            Some(schema_id) => {
+                let report = validate_document(&value, schema_id)?;
+                assessment.warnings = report.warnings;
+                assessment.needs_review = report.needs_review;
+                if let Some(document) = &report.normalized {
+                    if let Some(text) = ocr_text {
+                        corroborate_critical_fields(
+                            text,
+                            document,
+                            &mut assessment.warnings,
+                            &mut assessment.needs_review,
+                        );
+                    }
+                    assessment.structured = Some(
+                        serde_json::to_value(document)
+                            .map_err(|error| PipelineError::Internal(error.to_string()))?,
+                    );
+                }
+            }
+            None if request.task == VisionTask::DocumentExtraction => {
+                // An unvalidated document extraction must not be presented as
+                // already checked. The caller can retry with a known schema;
+                // the raw provider output is still returned for inspection.
+                assessment.needs_review = true;
+                assessment.warnings.push(
+                    "structured output not validated: document extraction requires a schema"
+                        .to_owned(),
+                );
+            }
+            None => {}
+        }
+        Ok(assessment)
     }
 
     pub async fn run(&self, request: AnalyzeRequest) -> Result<AnalyzeResponse, PipelineError> {
@@ -119,74 +206,89 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
 
         // The VLM reads the preprocessed image directly (upright, bounded
         // size). Measured on the smoke set, gemma4 alone is more accurate and
-        // twice as fast as OCR text + VLM, because no second model has to be
-        // swapped onto an 8 GB GPU.
+        // twice as fast as OCR text + VLM.
+        let verifying = request.verify
+            && request.task == VisionTask::DocumentExtraction
+            && request.schema_id.is_some();
+        // Adaptive: with OCR as the safety net, the first read skips the
+        // reasoning pass (~60% of decode time); only flagged answers pay for it.
+        let fast_first = verifying && self.adaptive;
         self.trace.record("vlm");
-        let mut vlm_request = request.clone();
-        vlm_request.image.bytes.clone_from(&image.bytes);
-        vlm_request.image.mime.clone_from(&image.mime);
-        let output: ProviderOutput = self
-            .vlm
-            .analyze(vlm_request)
+        let mut fast_failure = None;
+        let mut output = match self
+            .read(&request, &image, fast_first.then_some(false))
             .await
-            .map_err(PipelineError::Provider)?;
+        {
+            Ok(output) => Some(output),
+            // A cut or malformed fast answer is retried with reasoning below.
+            Err(error @ (ProviderError::Truncated(_) | ProviderError::InvalidResponse(_)))
+                if fast_first =>
+            {
+                fast_failure = Some(error);
+                None
+            }
+            Err(error) => return Err(PipelineError::Provider(error)),
+        };
 
-        if remote_provider || remote_ocr {
-            audit_remote_consent(&self.provider, &output.model_id, &request.privacy_mode);
+        let mut ocr_text = None;
+        let mut ocr_latency_ms = 0;
+        if verifying {
+            // Independent check: a schema says a value is well-formed, OCR
+            // says the document contains it. A smaller image keeps every
+            // total and tax id while cutting the OCR prompt by ~40%.
+            self.trace.record("ocr");
+            let ocr_image = downscale_long_edge(&image, OCR_MAX_LONG_EDGE)?;
+            let ocr: OcrResult = self
+                .ocr
+                .recognize(&ocr_image)
+                .await
+                .map_err(PipelineError::Ocr)?;
+            ocr_latency_ms = ocr.latency_ms;
+            ocr_text = Some(ocr.text);
         }
 
         self.trace.record("validate");
-        let value = match output.structured {
-            Some(value) => value,
-            None => serde_json::from_str(&output.text).unwrap_or(Value::Null),
+        let mut vlm_passes = 1u8;
+        let mut vlm_latency_ms = output.as_ref().map_or(0, |o| o.latency_ms);
+        let mut assessment = match &output {
+            Some(first) => Some(Self::assess(first, &request, ocr_text.as_deref())?),
+            None => None,
         };
-        let mut structured = Some(value.clone());
-        let mut warnings = Vec::new();
-        let mut needs_review = false;
-        let mut verification = Verification::NotVerified;
-        let mut ocr_latency_ms = 0;
-        match request.schema_id.as_deref() {
-            Some(schema_id) => {
-                let report = validate_document(&value, schema_id)?;
-                warnings = report.warnings;
-                needs_review = report.needs_review;
-                if let Some(document) = &report.normalized {
-                    if request.verify && request.task == VisionTask::DocumentExtraction {
-                        // Independent check: a schema says a value is
-                        // well-formed, OCR says the document contains it.
-                        self.trace.record("ocr");
-                        let ocr: OcrResult = self
-                            .ocr
-                            .recognize(&image.bytes)
-                            .await
-                            .map_err(PipelineError::Ocr)?;
-                        ocr_latency_ms = ocr.latency_ms;
-                        corroborate_critical_fields(
-                            &ocr.text,
-                            document,
-                            &mut warnings,
-                            &mut needs_review,
-                        );
-                        verification = Verification::OcrCorroborated;
-                    }
-                    structured = Some(
-                        serde_json::to_value(document)
-                            .map_err(|error| PipelineError::Internal(error.to_string()))?,
-                    );
+        let escalate = fast_first && assessment.as_ref().is_none_or(|a| a.needs_review);
+        if escalate {
+            self.trace.record("vlm_reasoning");
+            match self.read(&request, &image, Some(true)).await {
+                Ok(second) => {
+                    vlm_passes = 2;
+                    vlm_latency_ms = vlm_latency_ms.saturating_add(second.latency_ms);
+                    assessment = Some(Self::assess(&second, &request, ocr_text.as_deref())?);
+                    output = Some(second);
+                }
+                // Keep a usable flagged first answer rather than failing.
+                Err(error) if output.is_none() => {
+                    return Err(PipelineError::Provider(fast_failure.unwrap_or(error)));
+                }
+                Err(error) => {
+                    tracing::warn!(error = %error, "reasoning re-read failed; returning the flagged fast answer");
                 }
             }
-            None if request.task == VisionTask::DocumentExtraction => {
-                // An unvalidated document extraction must not be presented as
-                // already checked. The caller can retry with a known schema;
-                // the raw provider output is still returned for inspection.
-                needs_review = true;
-                warnings.push(
-                    "structured output not validated: document extraction requires a schema"
-                        .to_owned(),
-                );
-            }
-            None => {}
         }
+        let (Some(output), Some(assessment)) = (output, assessment) else {
+            return Err(PipelineError::Internal("no VLM answer".to_owned()));
+        };
+        if remote_provider || remote_ocr {
+            audit_remote_consent(&self.provider, &output.model_id, &request.privacy_mode);
+        }
+        let verification = if ocr_text.is_some() {
+            Verification::OcrCorroborated
+        } else {
+            Verification::NotVerified
+        };
+        let Assessment {
+            structured,
+            warnings,
+            needs_review,
+        } = assessment;
 
         Ok(AnalyzeResponse {
             request_id: request.request_id,
@@ -201,9 +303,10 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             text: output.text,
             structured,
             warnings,
-            latency_ms: ocr_latency_ms.saturating_add(output.latency_ms),
+            latency_ms: ocr_latency_ms.saturating_add(vlm_latency_ms),
             needs_review,
             verification,
+            vlm_passes,
         })
     }
 }
@@ -224,43 +327,60 @@ fn corroborate_critical_fields(
     needs_review: &mut bool,
 ) {
     let haystack = normalize_text(ocr_text);
-    let mut flag = |field: &str| {
-        warnings.push(format!("{field} not corroborated by OCR text"));
-        *needs_review = true;
-    };
+    let mut flags: Vec<String> = Vec::new();
+    let not_corroborated = |field: &str| format!("{field} not corroborated by OCR text");
 
-    if let Some(total) = document.total_amount
-        && !amount_candidates(ocr_text)
-            .iter()
-            .any(|amount| (amount - total).abs() < 0.005)
-    {
-        flag("total_amount");
+    // Subtotal and VAT too: a misread subtotal or VAT is otherwise caught only
+    // when it happens to break the subtotal + VAT = total rule.
+    let amounts = amount_candidates(ocr_text);
+    for (field, value) in [
+        ("total_amount", document.total_amount),
+        ("subtotal", document.subtotal),
+        ("vat_amount", document.vat_amount),
+    ] {
+        if let Some(value) = value
+            && !amounts.iter().any(|amount| (amount - value).abs() < 0.005)
+        {
+            flags.push(not_corroborated(field));
+        }
     }
-    if let Some(tax_id) = &document.tax_id
-        && !tax_id_candidates(ocr_text)
-            .iter()
-            .any(|token| token == tax_id)
-    {
-        flag("tax_id");
+    match &document.tax_id {
+        Some(tax_id)
+            if !tax_id_candidates(ocr_text)
+                .iter()
+                .any(|token| token == tax_id) =>
+        {
+            flags.push(not_corroborated("tax_id"));
+        }
+        // A dropped MST is as wrong as a misread one: the fast pass returned
+        // null for a printed tax id on the smoke set (invoice-09).
+        None if tax_id_printed(&haystack, ocr_text) => {
+            flags.push("tax_id missing but printed in OCR text".to_owned());
+        }
+        _ => {}
     }
     if let Some(date) = &document.issue_date
         && !date_forms(date)
             .iter()
             .any(|form| contains_bounded(&haystack, form))
     {
-        flag("issue_date");
+        flags.push(not_corroborated("issue_date"));
     }
     if let Some(currency) = &document.currency
         && currency_contradicted(&haystack, currency)
     {
-        flag("currency");
+        flags.push(not_corroborated("currency"));
     }
     // OCR (glm-ocr ~40% WER on Vietnamese marks) can confirm the letters of a
     // name, not its diacritics, so names are compared without marks.
     if let Some(name) = &document.supplier_name
         && !name_in_text(&strip_marks(&haystack), &strip_marks(&normalize_text(name)))
     {
-        flag("supplier_name");
+        flags.push(not_corroborated("supplier_name"));
+    }
+    if !flags.is_empty() {
+        *needs_review = true;
+        warnings.extend(flags);
     }
 }
 
@@ -292,8 +412,60 @@ fn name_in_text(haystack: &str, name: &str) -> bool {
     }
     let words: std::collections::HashSet<&str> = haystack.split(' ').collect();
     let target: Vec<&str> = name.split(' ').collect();
-    let found = target.iter().filter(|word| words.contains(*word)).count();
+    // OCR swaps single letters in marked syllables ("ky thuat" -> "ko thuet"),
+    // so a word one edit away still counts; a different company differs in
+    // several words and stays flagged.
+    let found = target
+        .iter()
+        .filter(|word| {
+            words.contains(*word)
+                || (word.chars().count() >= 2
+                    && words
+                        .iter()
+                        .any(|candidate| within_one_edit(candidate, word)))
+        })
+        .count();
     target.len() >= 3 && found * 5 >= target.len() * 4
+}
+
+/// Levenshtein distance <= 1 (one substitution, insertion or deletion).
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let mut i = 0;
+    let mut j = 0;
+    let mut edits = 0;
+    while i < short.len() && j < long.len() {
+        if short[i] == long[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return false;
+        }
+        if short.len() == long.len() {
+            i += 1;
+        }
+        j += 1;
+    }
+    edits + (long.len() - j) + (short.len() - i) <= 1
+}
+
+/// The OCR text shows an MST label and a well-formed tax id.
+fn tax_id_printed(haystack: &str, ocr_text: &str) -> bool {
+    let plain = strip_marks(haystack);
+    (plain.contains("ma so thue") || plain.contains("mst"))
+        && !tax_id_candidates(ocr_text).is_empty()
 }
 
 /// `needle` occurs in `haystack` without a digit directly before or after it,

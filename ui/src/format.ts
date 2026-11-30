@@ -114,6 +114,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_request: "Ảnh hoặc yêu cầu không hợp lệ (định dạng, kích thước hoặc chế độ bảo mật).",
   internal_error: "Lỗi nội bộ của gateway.",
   invalid_gateway_response: "Gateway trả về dữ liệu không đúng định dạng.",
+  gateway_error: "GPU cloud gặp lỗi khi xử lý. Thử lại sau ít phút.",
   rate_limited: "Bạn chạy demo quá nhanh. Đợi khoảng 1 phút rồi thử lại.",
   daily_limit_reached: "Demo đã hết lượt chạy GPU của hôm nay. Quay lại vào ngày mai.",
   demo_unavailable: "Demo GPU chưa được cấu hình trên máy chủ này.",

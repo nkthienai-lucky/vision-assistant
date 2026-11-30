@@ -9,7 +9,7 @@ export interface SampleImage {
 export const SAMPLE_IMAGES: SampleImage[] = [
   { id: "invoice-clean", label: "Hoá đơn GTGT — bản in rõ", src: "/samples/invoice-01.png" },
   { id: "invoice-phone", label: "Hoá đơn GTGT — chụp nghiêng bằng điện thoại", src: "/samples/invoice-10.jpg" },
-  { id: "invoice-mismatch", label: "Hoá đơn GTGT — tổng tiền không khớp", src: "/samples/invoice-11.jpg" },
+  { id: "invoice-phone-2", label: "Hoá đơn GTGT — chụp nghiêng, ánh sáng không đều", src: "/samples/invoice-11.jpg" },
   { id: "receipt-05", label: "Biên lai bán lẻ 1", src: "/samples/receipt-05.png" },
   { id: "receipt-06", label: "Biên lai bán lẻ 2", src: "/samples/receipt-06.png" },
   { id: "receipt-small-text", label: "Biên lai chữ nhỏ, bảng 4 cột", src: "/samples/receipt-01.png" },
@@ -118,6 +118,8 @@ export interface GatewayResult {
   warnings: string[];
   structured: Record<string, unknown> | null;
   verification: Verification;
+  /** 2 when a flagged fast answer was re-read with reasoning. */
+  vlm_passes: number;
 }
 
 /** The private tab talks to the local gateway only; it never leaves the machine. */
@@ -344,5 +346,6 @@ export function parseGatewayResult(
     structured: (body.structured as Record<string, unknown> | null) ?? null,
     // Older gateways omit the field; never assume a check that is not stated.
     verification: body.verification === "ocr_corroborated" ? "ocr_corroborated" : "not_verified",
+    vlm_passes: body.vlm_passes === 2 ? 2 : 1,
   };
 }

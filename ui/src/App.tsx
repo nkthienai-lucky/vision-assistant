@@ -28,6 +28,7 @@ interface LocalResult {
   warnings: string[];
   structured: Record<string, unknown> | null;
   verification: Verification;
+  vlm_passes: number;
 }
 
 type SchemaId = "invoice_v1" | "receipt_v1";
@@ -41,7 +42,9 @@ export default function App() {
   const [sampleId, setSampleId] = useState(SAMPLE_IMAGES[0].id);
   const [file, setFile] = useState<File | null>(null);
   const [schemaId, setSchemaId] = useState<SchemaId>("invoice_v1");
-  const [verify, setVerify] = useState(false);
+  // On by default: the OCR safety net lets the first read skip reasoning,
+  // which is faster on average and catches misread totals and tax ids.
+  const [verify, setVerify] = useState(true);
   const [readiness, setReadiness] = useState<DemoReadiness | "checking">("checking");
   const [result, setResult] = useState<LocalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +105,7 @@ export default function App() {
         warnings: response.warnings ?? [],
         structured: response.structured ?? null,
         verification: response.verification,
+        vlm_passes: response.vlm_passes,
       });
     } catch (cause) {
       setError(errorMessage(cause instanceof Error ? cause.message : "demo_failed"));
@@ -147,6 +151,7 @@ export default function App() {
         warnings: response.warnings ?? [],
         structured: response.structured ?? null,
         verification: response.verification,
+        vlm_passes: response.vlm_passes,
       });
     } catch (cause) {
       setError(errorMessage(cause instanceof Error ? cause.message : "request_failed"));
@@ -213,7 +218,8 @@ export default function App() {
               checked={verify}
               onChange={(event) => setVerify(event.target.checked)}
             />
-            Đối chiếu OCR (chậm hơn, kiểm tra từng trường với văn bản OCR)
+            Đối chiếu OCR (khuyên dùng: đọc nhanh rồi kiểm tra tổng tiền, MST, ngày với văn bản OCR;
+            chỉ đọc lại kỹ khi phát hiện sai lệch)
           </label>
           <button disabled={busy || readiness === "unavailable"} onClick={runDemo}>
             Chạy trích xuất
@@ -246,7 +252,8 @@ export default function App() {
               checked={verify}
               onChange={(event) => setVerify(event.target.checked)}
             />
-            Đối chiếu OCR (chậm hơn ~20 giây, kiểm tra từng trường với văn bản OCR)
+            Đối chiếu OCR (khuyên dùng: đọc nhanh rồi kiểm tra tổng tiền, MST, ngày với văn bản OCR;
+            chỉ đọc lại kỹ khi phát hiện sai lệch)
           </label>
           <label>
             Tệp ảnh (PNG, JPEG, WEBP)
@@ -261,8 +268,8 @@ export default function App() {
           </button>
           {busy ? (
             <p className="badge badge-info" role="status" aria-live="polite">
-              Đang phân tích… thường 10–25 giây; lần đầu có thể tới khoảng 1 phút khi nạp
-              model{verify ? ", đối chiếu OCR thêm khoảng 20 giây" : ""}.
+              Đang phân tích… thường 5–10 giây; tới khoảng 25 giây nếu phải đọc lại kỹ, và lâu
+              hơn ở lần đầu khi model còn đang nạp.
             </p>
           ) : null}
           {!privateSupported ? (
@@ -295,7 +302,10 @@ export default function App() {
             <dt>Model</dt>
             <dd>{result.model}</dd>
             <dt>Thời gian xử lý</dt>
-            <dd>{formatSeconds(result.latency_ms)}</dd>
+            <dd>
+              {formatSeconds(result.latency_ms)}
+              {result.vlm_passes > 1 ? " (đã đọc lại kỹ do phát hiện sai lệch)" : ""}
+            </dd>
             <dt>Nhà cung cấp</dt>
             <dd>{String(fields.supplier_name ?? "—")}</dd>
             <dt>Mã số thuế</dt>

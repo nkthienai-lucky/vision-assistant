@@ -109,19 +109,39 @@ describe("private analysis options", () => {
 
     await waitFor(() => expect(privateCalls(fetch).length).toBeGreaterThan(0));
     expect(sentBody(fetch).schema_id).toBe("receipt_v1");
-    expect(sentBody(fetch).verify).toBe(false);
+    // OCR corroboration is the default (fast first read + safety net).
+    expect(sentBody(fetch).verify).toBe(true);
   });
 
-  it("requests OCR verification when the box is ticked", async () => {
+  it("requests OCR verification by default", async () => {
     const fetch = stubGateway({ ...VALID_RESULT, verification: "ocr_corroborated" });
     render(<App />);
     fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
-    fireEvent.click(screen.getByLabelText(/Đối chiếu OCR/));
     selectPrivateFile(pngFile());
 
     await waitFor(() => expect(screen.getByText("Đã đối chiếu OCR")).toBeTruthy());
     expect(sentBody(fetch).schema_id).toBe("invoice_v1");
     expect(sentBody(fetch).verify).toBe(true);
+  });
+
+  it("can turn OCR verification off", async () => {
+    const fetch = stubGateway(VALID_RESULT);
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    fireEvent.click(screen.getByLabelText(/Đối chiếu OCR/));
+    selectPrivateFile(pngFile());
+
+    await waitFor(() => expect(privateCalls(fetch).length).toBeGreaterThan(0));
+    expect(sentBody(fetch).verify).toBe(false);
+  });
+
+  it("says when a flagged answer was re-read", async () => {
+    stubGateway({ ...VALID_RESULT, verification: "ocr_corroborated", vlm_passes: 2 });
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    selectPrivateFile(pngFile());
+
+    await waitFor(() => expect(screen.getByText(/đã đọc lại kỹ/)).toBeTruthy());
   });
 
   it("does not claim a check that did not happen", async () => {

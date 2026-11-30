@@ -30,7 +30,7 @@ from metrics import score_extraction
 
 SCHEMA_IDS = {"invoice_vn": "invoice_v1", "receipt_vn": "receipt_v1"}
 EXPECTED_PROMPT_VERSION = "extract-v2"
-EXPECTED_PIPELINE_VERSION = "v2"
+EXPECTED_PIPELINE_VERSION = "v3"
 PROVIDER_PRIVACY = {
     "mock": "local_strict",
     "ollama": "local_strict",
@@ -145,6 +145,7 @@ def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, A
         "pipeline_version": response.get("pipeline_version"),
         "needs_review": response.get("needs_review"),
         "verification": response.get("verification"),
+        "vlm_passes": response.get("vlm_passes", 1),
     }
 
 
@@ -255,6 +256,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
                 "pipeline_version": output.get("pipeline_version"),
                 "needs_review": output.get("needs_review"),
                 "verification": output.get("verification"),
+                "vlm_passes": output.get("vlm_passes", 1),
                 **score,
             }
         )

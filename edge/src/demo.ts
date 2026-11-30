@@ -15,7 +15,7 @@ export interface DemoSample {
 export const DEMO_SAMPLES: readonly DemoSample[] = [
   { id: "invoice-clean", path: "/samples/invoice-01.png", mime: "image/png", schemaId: "invoice_v1" },
   { id: "invoice-phone", path: "/samples/invoice-10.jpg", mime: "image/jpeg", schemaId: "invoice_v1" },
-  { id: "invoice-mismatch", path: "/samples/invoice-11.jpg", mime: "image/jpeg", schemaId: "invoice_v1" },
+  { id: "invoice-phone-2", path: "/samples/invoice-11.jpg", mime: "image/jpeg", schemaId: "invoice_v1" },
   { id: "receipt-05", path: "/samples/receipt-05.png", mime: "image/png", schemaId: "receipt_v1" },
   { id: "receipt-06", path: "/samples/receipt-06.png", mime: "image/png", schemaId: "receipt_v1" },
   { id: "receipt-small-text", path: "/samples/receipt-01.png", mime: "image/png", schemaId: "receipt_v1" },
@@ -132,6 +132,11 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
   }
 
   const payload: unknown = await upstream.json().catch(() => null);
+  if (!upstream.ok && (payload === null || typeof payload !== "object")) {
+    // Modal's proxy replaces some upstream error bodies with its own page.
+    console.warn("demo gateway error without JSON body", { status: upstream.status });
+    return json({ error: "gateway_error" }, 502);
+  }
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     // Status only: never log the body, which may echo document fields.
     console.warn("demo gateway returned non-JSON", { status: upstream.status });
@@ -153,5 +158,6 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
     warnings: body.warnings ?? [],
     structured: body.structured ?? null,
     verification: body.verification,
+    vlm_passes: body.vlm_passes ?? 1,
   });
 }

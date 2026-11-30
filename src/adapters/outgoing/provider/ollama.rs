@@ -23,7 +23,9 @@ const DEFAULT_NUM_CTX: u32 = 8192;
 // tokens, so 5120 fits inside DEFAULT_NUM_CTX.
 const DEFAULT_MAX_TOKENS: u32 = 5120;
 const DEFAULT_TEMPERATURE: f32 = 0.0;
-const DEFAULT_KEEP_ALIVE: &str = "10m";
+// A reload costs ~46 s on an RTX 5060 (measured); 10 min idle was too short
+// for interactive use. Override with VLM_KEEP_ALIVE (e.g. "-1" to pin).
+const DEFAULT_KEEP_ALIVE: &str = "30m";
 /// Field conventions for structured extraction (prompt `extract-v2`). Each
 /// rule fixes an error measured on the smoke set: day-first dates, dropped
 /// diacritics, missing tax ids and guessed values.
@@ -32,12 +34,34 @@ diacritic. issue_date as YYYY-MM-DD. Amounts as plain numbers without separators
 (1.250.000 -> 1250000). tax_id: the seller's Mã số thuế / MST digits. Use null for any \
 field that is not printed; never guess.";
 
+/// Ollama accepts `keep_alive` as a number of seconds or a duration string
+/// with a unit; a bare-number *string* such as `"-1"` is rejected with HTTP
+/// 400. Bare numbers therefore get an explicit seconds unit (`"-1"` ->
+/// `"-1s"`, which still means "keep loaded").
+pub fn normalize_keep_alive(value: &str) -> String {
+    let value = value.trim();
+    if !value.is_empty()
+        && value
+            .trim_start_matches('-')
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+    {
+        format!("{value}s")
+    } else {
+        value.to_owned()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct OllamaConfig {
     pub num_ctx: u32,
     pub max_tokens: u32,
     pub temperature: f32,
     pub keep_alive: String,
+    /// Ollama `think` switch for reasoning models. `None` leaves the model's
+    /// own default; `Some(false)` skips the hidden reasoning pass, which was
+    /// ~60% of decode time on the smoke set.
+    pub think: Option<bool>,
 }
 
 impl Default for OllamaConfig {
@@ -47,6 +71,7 @@ impl Default for OllamaConfig {
             max_tokens: DEFAULT_MAX_TOKENS,
             temperature: DEFAULT_TEMPERATURE,
             keep_alive: DEFAULT_KEEP_ALIVE.to_owned(),
+            think: None,
         }
     }
 }
@@ -111,6 +136,8 @@ struct ChatRequest<'a> {
     options: ChatOptions,
     #[serde(skip_serializing_if = "Option::is_none")]
     format: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    think: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -207,6 +234,8 @@ fn build_request<'a>(
         keep_alive: &config.keep_alive,
         options: merged_options(config, &request.options),
         format,
+        // The pipeline's per-call choice wins over the deployment default.
+        think: request.options.think.or(config.think),
     })
 }
 

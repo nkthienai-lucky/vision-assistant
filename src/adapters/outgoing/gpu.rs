@@ -95,6 +95,12 @@ fn parse_min_free_vram_mib(output: &str) -> Option<u64> {
 pub trait IdleModelEvictor: Send + Sync {
     /// Returns how many models were unloaded.
     fn evict_idle_models(&self) -> io::Result<usize>;
+
+    /// True when every model this gateway uses is already resident, so a
+    /// request loads nothing new and needs no free VRAM.
+    fn all_owned_models_resident(&self) -> io::Result<bool> {
+        Ok(false)
+    }
 }
 
 /// Measures free VRAM and, when it is below the admission floor, evicts idle
@@ -125,6 +131,11 @@ impl<P: GpuProbe, E: IdleModelEvictor> GpuProbe for EvictingVramProbe<P, E> {
         let free = self.free.free_vram_mib();
         if free == 0 || free >= MIN_FREE_VRAM_MIB {
             return free;
+        }
+        // Both models resident (OCR + VLM on one card): the request reuses
+        // them. Evicting here would force a full reload on every request.
+        if matches!(self.evictor.all_owned_models_resident(), Ok(true)) {
+            return MIN_FREE_VRAM_MIB;
         }
         match self.evictor.evict_idle_models() {
             Ok(0) => free,
@@ -236,5 +247,17 @@ impl IdleModelEvictor for OllamaIdleEvictor {
     fn evict_idle_models(&self) -> io::Result<usize> {
         let handle = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
         handle.block_on(self.evict())
+    }
+
+    fn all_owned_models_resident(&self) -> io::Result<bool> {
+        let handle = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
+        let resident = handle.block_on(self.resident())?;
+        let mut owned: Vec<String> = self
+            .owned_models
+            .iter()
+            .map(|m| canonical_model(m))
+            .collect();
+        owned.dedup();
+        Ok(!owned.is_empty() && owned_resident_models(&resident, &owned).len() >= owned.len())
     }
 }

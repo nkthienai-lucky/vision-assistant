@@ -257,7 +257,9 @@ async fn extraction_reads_the_image_with_the_vlm_only_by_default() {
 async fn verify_runs_ocr_after_the_vlm_and_corroborates() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
-    let pipeline = plain_pipeline(calls.clone(), events.clone(), fake_vlm_output());
+    // Single-pass strategy: the adaptive re-read is covered in adaptive_pipeline.rs.
+    let pipeline =
+        plain_pipeline(calls.clone(), events.clone(), fake_vlm_output()).with_adaptive(false);
     let mut request = document_request();
     request.schema_id = Some("invoice_v1".to_owned());
     request.verify = true;
@@ -266,7 +268,7 @@ async fn verify_runs_ocr_after_the_vlm_and_corroborates() {
 
     assert_eq!(
         *events.lock().unwrap(),
-        vec!["preprocess", "vlm", "validate", "ocr"]
+        vec!["preprocess", "vlm", "ocr", "validate"]
     );
     assert_eq!(*calls.lock().unwrap(), vec!["vlm", "ocr"]);
     assert_eq!(response.verification, Verification::OcrCorroborated);

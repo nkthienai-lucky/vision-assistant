@@ -121,7 +121,7 @@ describe("public demo tab", () => {
     await waitFor(() => expect(screen.getByText("Kết quả demo")).toBeTruthy());
     expect(screen.getByText("ABC")).toBeTruthy();
     const call = fetch.mock.calls.find(([url]) => url === "/v1/demo/analyze") as unknown as [string, RequestInit];
-    expect(JSON.parse(String(call[1].body))).toEqual({ sample_id: "invoice-clean", verify: false });
+    expect(JSON.parse(String(call[1].body))).toEqual({ sample_id: "invoice-clean", verify: true });
     expect(JSON.stringify(call[1].headers)).not.toContain("authorization");
   });
 

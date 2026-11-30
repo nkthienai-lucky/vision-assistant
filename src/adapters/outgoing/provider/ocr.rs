@@ -19,12 +19,15 @@ const OCR_NUM_CTX: u32 = 16384;
 /// before it fills the context and holds the GPU slot.
 const OCR_MAX_TOKENS: u32 = 4096;
 const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+/// Matches the VLM default so a verify request finds both models resident.
+const DEFAULT_KEEP_ALIVE: &str = "30m";
 
 #[derive(Debug, Clone)]
 pub struct OcrEngine {
     base_url: String,
     model: String,
     client: Client,
+    keep_alive: String,
 }
 
 #[derive(Serialize)]
@@ -40,6 +43,8 @@ struct GenerateRequest<'a> {
     prompt: &'a str,
     images: Vec<String>,
     stream: bool,
+    /// Keep the OCR model resident between verify requests (see main.rs).
+    keep_alive: &'a str,
     options: GenerateOptions,
 }
 
@@ -65,7 +70,15 @@ impl OcrEngine {
             base_url,
             model,
             client,
+            keep_alive: DEFAULT_KEEP_ALIVE.to_owned(),
         }
+    }
+
+    /// How long Ollama keeps the OCR model resident after a call.
+    #[must_use]
+    pub fn with_keep_alive(mut self, keep_alive: String) -> Self {
+        self.keep_alive = keep_alive;
+        self
     }
 
     pub fn endpoint(&self) -> Result<String, ProviderError> {
@@ -93,6 +106,7 @@ impl OcrEngine {
             prompt: OCR_PROMPT,
             images: vec![encoded],
             stream: false,
+            keep_alive: &self.keep_alive,
             options: GenerateOptions {
                 num_ctx: OCR_NUM_CTX,
                 num_predict: OCR_MAX_TOKENS,

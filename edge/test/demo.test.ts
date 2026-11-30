@@ -67,7 +67,7 @@ describe("public demo", () => {
 
     expect(response.status).toBe(200);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({ sample_id: "receipt-05", model: "gemma4:e4b", latency_ms: 8123 });
+    expect(body).toMatchObject({ sample_id: "receipt-05", model: "gemma4:e4b", latency_ms: 8123, vlm_passes: 1 });
     expect(body).not.toHaveProperty("raw_text");
     const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://gateway.example/v1/analyze");
@@ -135,6 +135,13 @@ describe("public demo", () => {
 
     const denied = await demoAnalyze(post({ sample_id: DEMO_SAMPLES[0].id }), demoEnv());
     expect(denied.status).toBe(502);
+  });
+
+  it("reports a gateway error when the upstream error body is not JSON", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("<html>502</html>", { status: 502 }));
+    const response = await demoAnalyze(post({ sample_id: DEMO_SAMPLES[0].id }), demoEnv());
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: "gateway_error" });
   });
 
   it("status reports readiness from the gateway health check", async () => {
