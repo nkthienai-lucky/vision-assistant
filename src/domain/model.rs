@@ -64,6 +64,19 @@ pub struct AnalyzeRequest {
     pub schema_id: Option<String>,
     #[serde(default)]
     pub options: GenerationOptions,
+    /// Document extraction only: after the VLM answers, run OCR and
+    /// corroborate critical fields against it. Costs an OCR model swap.
+    #[serde(default)]
+    pub verify: bool,
+}
+
+/// Whether extracted fields were checked against an independent OCR pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verification {
+    #[default]
+    NotVerified,
+    OcrCorroborated,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -87,6 +100,8 @@ pub struct AnalyzeResponse {
     pub warnings: Vec<String>,
     pub latency_ms: u64,
     pub needs_review: bool,
+    #[serde(default)]
+    pub verification: Verification,
 }
 
 /// Stable identifiers, not evidence of evaluation quality. No model is
@@ -160,6 +175,7 @@ mod tests {
             "warnings": [],
             "latency_ms": 12,
             "needs_review": true,
+            "verification": "not_verified",
         });
         let response: AnalyzeResponse = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(response.schema_version, "invoice_v1");

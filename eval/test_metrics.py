@@ -162,8 +162,8 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
             "provider": "ollama",
             "model": "gateway-model:7b",
             "schema_version": "invoice_v1",
-            "prompt_version": "extract-v1",
-            "pipeline_version": "v1",
+            "prompt_version": "extract-v2",
+            "pipeline_version": "v2",
             "structured": {"supplier_name": "ABC"},
             "latency_ms": 17,
         }
@@ -176,7 +176,7 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert report["requested_provider"] == "ollama"
     assert report["provenance"]["actual_provider"] == "ollama"
     assert report["provenance"]["actual_model"] == "gateway-model:7b"
-    assert report["provenance"]["gateway_versions"]["pipeline_version"] == "v1"
+    assert report["provenance"]["gateway_versions"]["pipeline_version"] == "v2"
     assert report["provenance"]["runtime"]["python"]
     assert report["provenance"]["generation_config"] == {
         "temperature": 0.0,
@@ -189,14 +189,14 @@ def test_runner_records_actual_provider_and_frozen_runtime_provenance(tmp_path, 
     assert report["provenance"]["gateway_runtime_version"] == "unavailable"
     assert report["provenance"]["gateway_versions"] == {
         "schema_version": "invoice_v1",
-        "prompt_version": "extract-v1",
-        "pipeline_version": "v1",
+        "prompt_version": "extract-v2",
+        "pipeline_version": "v2",
     }
     assert report["results"][0]["provider"] == "ollama"
     assert report["results"][0]["model"] == "gateway-model:7b"
     assert report["results"][0]["schema_version"] == "invoice_v1"
-    assert report["results"][0]["prompt_version"] == "extract-v1"
-    assert report["results"][0]["pipeline_version"] == "v1"
+    assert report["results"][0]["prompt_version"] == "extract-v2"
+    assert report["results"][0]["pipeline_version"] == "v2"
     assert "bytes" not in json.dumps(report)
 
 
@@ -303,8 +303,8 @@ def test_runner_does_not_score_gateway_response_without_latency(tmp_path, monkey
             "provider": "ollama",
             "model": "gateway-model:7b",
             "schema_version": "invoice_v1",
-            "prompt_version": "extract-v1",
-            "pipeline_version": "v1",
+            "prompt_version": "extract-v2",
+            "pipeline_version": "v2",
             "structured": {"supplier_name": "ABC"},
         },
     )
@@ -342,8 +342,8 @@ def test_runner_does_not_score_gateway_response_with_null_latency(tmp_path, monk
             "provider": "ollama",
             "model": "gateway-model:7b",
             "schema_version": "invoice_v1",
-            "prompt_version": "extract-v1",
-            "pipeline_version": "v1",
+            "prompt_version": "extract-v2",
+            "pipeline_version": "v2",
             "structured": {"supplier_name": "ABC"},
             "latency_ms": None,
         },
@@ -710,3 +710,31 @@ def test_text_field_cer_ignores_case_like_field_accuracy():
     wrong = score_extraction(expected, {"supplier_name": "QUAN PHO GANH HANG RONG"})
     assert wrong["cer"] > 0
     assert wrong["diacritic_error_rate"] == 1.0
+
+
+def test_gateway_payload_states_whether_ocr_verification_is_requested(tmp_path, monkeypatch):
+    import run_eval
+
+    image = tmp_path / "doc.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nstub")
+    seen = {}
+
+    def fake_post_json(_url, payload, _token):
+        seen.update(payload)
+        return {
+            "provider": "ollama",
+            "model": "m",
+            "latency_ms": 1,
+            "schema_version": "receipt_v1",
+            "prompt_version": "extract-v2",
+            "pipeline_version": "v2",
+            "structured": {},
+        }
+
+    monkeypatch.setattr(run_eval, "_post_json", fake_post_json)
+    entry = {"id": "r", "document_type": "receipt_vn"}
+    run_eval.run_gateway(image, entry, "ollama")
+    assert seen["verify"] is False
+    monkeypatch.setattr(run_eval, "VERIFY", True)
+    run_eval.run_gateway(image, entry, "ollama")
+    assert seen["verify"] is True

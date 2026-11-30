@@ -12,7 +12,7 @@ use vision_assistant::application::pipeline::extraction::{
     ExtractionPipeline, PipelineError, TraceSink,
 };
 use vision_assistant::application::pipeline::preprocess::{Limits, validate_and_decode};
-use vision_assistant::domain::model::{AnalyzeRequest, PrivacyMode, ProviderKind};
+use vision_assistant::domain::model::{AnalyzeRequest, PrivacyMode, ProviderKind, Verification};
 use vision_assistant::domain::ports::{
     OcrRecognizer, OcrResult, ProviderError, ProviderOutput, Usage, VisionProvider,
 };
@@ -155,6 +155,8 @@ struct RecordingVlm {
     output: ProviderOutput,
 }
 
+static VLM_IMAGES: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+
 impl VisionProvider for RecordingVlm {
     fn analyze(
         &self,
@@ -172,6 +174,10 @@ impl VisionProvider for RecordingVlm {
                 .lock()
                 .expect("test log must not be poisoned")
                 .push(request.prompt);
+            VLM_IMAGES
+                .lock()
+                .expect("test log must not be poisoned")
+                .push((request.image.bytes.len(), request.image.mime));
             Ok(output)
         }
     }
@@ -210,27 +216,28 @@ fn fake_vlm_output() -> ProviderOutput {
     }
 }
 
+fn plain_pipeline(
+    calls: Arc<Mutex<Vec<&'static str>>>,
+    events: Arc<Mutex<Vec<&'static str>>>,
+    output: ProviderOutput,
+) -> ExtractionPipeline<RecordingOcr, RecordingVlm> {
+    pipeline_with(
+        ProviderKind::Mock,
+        true,
+        calls,
+        Arc::new(Mutex::new(Vec::new())),
+        events,
+        "Tổng cộng 1250000",
+        output,
+    )
+}
+
 #[tokio::test]
-async fn extraction_runs_preprocess_ocr_vlm_validate_in_order() {
+async fn extraction_reads_the_image_with_the_vlm_only_by_default() {
+    // One resident model per request: no OCR model swap on an 8 GB GPU.
     let calls = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
-    let ocr = RecordingOcr {
-        calls: calls.clone(),
-        text: "Tổng cộng 1250000".to_owned(),
-        local: true,
-    };
-    let vlm = RecordingVlm {
-        calls: calls.clone(),
-        prompts: Arc::new(Mutex::new(Vec::new())),
-        output: fake_vlm_output(),
-    };
-    let pipeline = ExtractionPipeline::new(
-        ProviderKind::Mock,
-        ocr,
-        vlm,
-        Limits::default(),
-        Arc::new(RecordingSink(events.clone())),
-    );
+    let pipeline = plain_pipeline(calls.clone(), events.clone(), fake_vlm_output());
 
     let response = pipeline
         .run(document_request())
@@ -238,14 +245,70 @@ async fn extraction_runs_preprocess_ocr_vlm_validate_in_order() {
         .expect("pipeline must succeed");
 
     assert_eq!(
-        *events.lock().expect("test log must not be poisoned"),
-        vec!["preprocess", "ocr", "vlm", "validate"]
+        *events.lock().unwrap(),
+        vec!["preprocess", "vlm", "validate"]
     );
-    assert_eq!(
-        *calls.lock().expect("test log must not be poisoned"),
-        vec!["ocr", "vlm"]
-    );
+    assert_eq!(*calls.lock().unwrap(), vec!["vlm"]);
+    assert_eq!(response.verification, Verification::NotVerified);
     assert_eq!(response.provider, ProviderKind::Mock);
+}
+
+#[tokio::test]
+async fn verify_runs_ocr_after_the_vlm_and_corroborates() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = plain_pipeline(calls.clone(), events.clone(), fake_vlm_output());
+    let mut request = document_request();
+    request.schema_id = Some("invoice_v1".to_owned());
+    request.verify = true;
+
+    let response = pipeline.run(request).await.expect("pipeline must succeed");
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["preprocess", "vlm", "validate", "ocr"]
+    );
+    assert_eq!(*calls.lock().unwrap(), vec!["vlm", "ocr"]);
+    assert_eq!(response.verification, Verification::OcrCorroborated);
+}
+
+#[tokio::test]
+async fn non_document_tasks_never_run_ocr() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let pipeline = plain_pipeline(
+        calls.clone(),
+        Arc::new(Mutex::new(Vec::new())),
+        fake_vlm_output(),
+    );
+    let mut request = document_request();
+    request.task = vision_assistant::domain::model::VisionTask::Caption;
+    request.verify = true;
+
+    let response = pipeline.run(request).await.expect("pipeline must succeed");
+
+    assert_eq!(*calls.lock().unwrap(), vec!["vlm"]);
+    assert_eq!(response.verification, Verification::NotVerified);
+}
+
+#[tokio::test]
+async fn the_vlm_receives_the_preprocessed_downscaled_image() {
+    // A phone photo is bounded to the long-edge limit before inference, so
+    // both models see the same upright image and image tokens stay bounded.
+    VLM_IMAGES.lock().unwrap().clear();
+    let pipeline = plain_pipeline(
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+        fake_vlm_output(),
+    );
+    let mut request = document_request();
+    let original = valid_png_fixture(4000, 3000);
+    request.image.bytes = original.clone();
+
+    pipeline.run(request).await.expect("pipeline must succeed");
+
+    let (len, mime) = VLM_IMAGES.lock().unwrap().last().cloned().unwrap();
+    assert_ne!(len, original.len(), "VLM must not get the raw upload");
+    assert_eq!(mime, "image/png");
 }
 
 fn pipeline_with(
@@ -275,7 +338,7 @@ fn pipeline_with(
 }
 
 #[tokio::test]
-async fn vlm_prompt_includes_ocr_text_without_dropping_user_prompt() {
+async fn vlm_prompt_keeps_the_user_prompt_without_ocr_text() {
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let pipeline = pipeline_with(
         ProviderKind::Mock,
@@ -294,7 +357,8 @@ async fn vlm_prompt_includes_ocr_text_without_dropping_user_prompt() {
 
     let seen = prompts.lock().expect("test log must not be poisoned");
     let prompt = seen.first().expect("VLM must be called once");
-    assert!(prompt.contains("Tổng cộng 1250000"));
+    // The VLM reads the image itself; OCR text would only add tokens.
+    assert!(!prompt.contains("Tổng cộng 1250000"));
     assert!(prompt.contains("Extract all text from this document."));
 }
 
@@ -423,6 +487,8 @@ fn invoice_pipeline(
 fn schema_request() -> AnalyzeRequest {
     let mut request = document_request();
     request.schema_id = Some("invoice_v1".to_owned());
+    // Corroboration tests exercise the OCR verification pass.
+    request.verify = true;
     request
 }
 

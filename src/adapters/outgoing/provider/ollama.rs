@@ -24,6 +24,13 @@ const DEFAULT_NUM_CTX: u32 = 8192;
 const DEFAULT_MAX_TOKENS: u32 = 5120;
 const DEFAULT_TEMPERATURE: f32 = 0.0;
 const DEFAULT_KEEP_ALIVE: &str = "10m";
+/// Field conventions for structured extraction (prompt `extract-v2`). Each
+/// rule fixes an error measured on the smoke set: day-first dates, dropped
+/// diacritics, missing tax ids and guessed values.
+const EXTRACTION_RULES: &str = "Rules: copy names exactly as printed, keeping every Vietnamese \
+diacritic. issue_date as YYYY-MM-DD. Amounts as plain numbers without separators \
+(1.250.000 -> 1250000). tax_id: the seller's Mã số thuế / MST digits. Use null for any \
+field that is not printed; never guess.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OllamaConfig {
@@ -181,7 +188,7 @@ fn build_request<'a>(
                 ProviderError::Internal(format!("invalid shared schema: {error}"))
             })?;
             let prompt = format!(
-                "{}\nReturn a single JSON object matching this schema:\n{schema}",
+                "{}\n{EXTRACTION_RULES}\nReturn a single JSON object matching this schema:\n{schema}",
                 request.prompt
             );
             (prompt, Some(schema_value))

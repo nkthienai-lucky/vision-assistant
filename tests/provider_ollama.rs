@@ -46,6 +46,7 @@ fn small_image_question_request() -> AnalyzeRequest {
         prompt: "What is in this image?".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 
@@ -61,6 +62,7 @@ fn image_question_request() -> AnalyzeRequest {
         prompt: "Có bao nhiêu".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 
@@ -76,6 +78,7 @@ fn document_extraction_request_with_schema() -> AnalyzeRequest {
         prompt: "Extract fields".to_owned(),
         schema_id: Some("invoice_v1".to_owned()),
         options: Default::default(),
+        verify: false,
     }
 }
 

@@ -14,6 +14,7 @@ fn request() -> AnalyzeRequest {
         prompt: "describe".into(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 

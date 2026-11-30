@@ -29,8 +29,8 @@ from typing import Any
 from metrics import score_extraction
 
 SCHEMA_IDS = {"invoice_vn": "invoice_v1", "receipt_vn": "receipt_v1"}
-EXPECTED_PROMPT_VERSION = "extract-v1"
-EXPECTED_PIPELINE_VERSION = "v1"
+EXPECTED_PROMPT_VERSION = "extract-v2"
+EXPECTED_PIPELINE_VERSION = "v2"
 PROVIDER_PRIVACY = {
     "mock": "local_strict",
     "ollama": "local_strict",
@@ -57,6 +57,8 @@ KNOWN_GATEWAY_ERRORS = {
     "vlm_timeout",
 }
 GATEWAY_PROVIDERS = {"ollama"}
+# Ask the gateway for its OCR corroboration pass (costs an OCR model swap).
+VERIFY = False
 
 
 class ProviderFailure(RuntimeError):
@@ -118,6 +120,7 @@ def run_gateway(path: Path, entry: dict[str, Any], provider: str) -> dict[str, A
         "prompt": PROMPT,
         "schema_id": SCHEMA_IDS[entry["document_type"]],
         "options": GENERATION_CONFIG,
+        "verify": VERIFY,
     }
     response = _post_json(f"{base_url.rstrip('/')}/v1/analyze", payload, token)
     actual_provider = response.get("provider")
@@ -292,6 +295,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
                 "python": platform.python_version(),
             },
             "generation_config": GENERATION_CONFIG,
+            "verify": VERIFY,
             "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
             "dataset": manifest.get("dataset", "undeclared"),
         },
@@ -347,7 +351,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="ask the gateway to corroborate fields against an OCR pass",
+    )
     args = parser.parse_args(argv)
+    global VERIFY
+    VERIFY = args.verify
     return evaluate(args.provider, args.manifest, args.output)
 
 

@@ -119,6 +119,7 @@ fn valid_request() -> Value {
         prompt: "Extract all text from this document.".to_owned(),
         schema_id: Some("invoice_v1".to_owned()),
         options: Default::default(),
+        verify: false,
     })
     .expect("request fixture must serialize")
 }

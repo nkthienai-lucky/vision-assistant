@@ -24,6 +24,7 @@ pub fn small_image_question_request() -> AnalyzeRequest {
         prompt: "What is in this image?".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 
@@ -39,6 +40,7 @@ pub fn document_request() -> AnalyzeRequest {
         prompt: "Extract all text from this document.".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 
@@ -54,6 +56,7 @@ pub fn test_request_with_ocr_text_in_prompt() -> AnalyzeRequest {
         prompt: "Transcribe the INVOICE text: INVOICE 123, Total: 42.".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 

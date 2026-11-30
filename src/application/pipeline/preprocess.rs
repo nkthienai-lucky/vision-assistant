@@ -9,6 +9,9 @@ use image::{
 pub struct Limits {
     pub max_bytes: usize,
     pub max_pixels: u64,
+    /// Longer images are downscaled before inference: a VLM gains nothing
+    /// from a 24 MP phone photo, and image tokens and re-encode size stay bounded.
+    pub max_long_edge: u32,
 }
 
 impl Default for Limits {
@@ -16,6 +19,8 @@ impl Default for Limits {
         Self {
             max_bytes: 25 * 1024 * 1024,
             max_pixels: 40_000_000,
+            // A4 at 200 dpi is 1654x2339; text stays legible at a 2048 px long edge.
+            max_long_edge: 2048,
         }
     }
 }
@@ -158,20 +163,43 @@ pub fn validate_and_decode(
         .map_err(|error| PreprocessError::Decode(error.to_string()))?;
     check_pixel_cap(decoded.width(), decoded.height(), limits.max_pixels)?;
 
-    let mut output_bytes = bytes.to_vec();
-    let mut output_mime = expected_mime.to_owned();
     let mut transforms = Vec::new();
     if let Some(orientation) = exif_orientation(bytes, format, limits)?
         && orientation != Orientation::NoTransforms
     {
         decoded.apply_orientation(orientation);
         transforms.push(format!("exif-orientation={}", orientation.to_exif()));
-        output_bytes.clear();
-        decoded
-            .write_to(&mut Cursor::new(&mut output_bytes), ImageFormat::Png)
-            .map_err(|error| PreprocessError::Encode(error.to_string()))?;
-        output_mime = "image/png".to_owned();
     }
+    let long_edge = decoded.width().max(decoded.height());
+    if long_edge > limits.max_long_edge {
+        let scale = f64::from(limits.max_long_edge) / f64::from(long_edge);
+        let width = ((f64::from(decoded.width()) * scale).round() as u32).max(1);
+        let height = ((f64::from(decoded.height()) * scale).round() as u32).max(1);
+        decoded = decoded.resize_exact(width, height, image::imageops::FilterType::Triangle);
+        transforms.push(format!("resize={width}x{height}"));
+    }
+
+    let (output_bytes, output_mime) = if transforms.is_empty() {
+        (bytes.to_vec(), expected_mime.to_owned())
+    } else {
+        // Photos stay JPEG (a full-resolution PNG re-encode can exceed the
+        // provider byte cap); everything else becomes lossless PNG.
+        let target = if format == ImageFormat::Jpeg {
+            ImageFormat::Jpeg
+        } else {
+            ImageFormat::Png
+        };
+        let mut encoded = Vec::new();
+        let image = if target == ImageFormat::Jpeg {
+            image::DynamicImage::ImageRgb8(decoded.to_rgb8())
+        } else {
+            decoded.clone()
+        };
+        image
+            .write_to(&mut Cursor::new(&mut encoded), target)
+            .map_err(|error| PreprocessError::Encode(error.to_string()))?;
+        (encoded, canonical_mime(target).to_owned())
+    };
 
     Ok(DecodedImage {
         bytes: output_bytes,

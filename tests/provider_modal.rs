@@ -119,6 +119,7 @@ fn image_question_request() -> AnalyzeRequest {
         prompt: "What is in this image?".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 

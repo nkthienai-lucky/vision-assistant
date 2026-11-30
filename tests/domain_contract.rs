@@ -61,6 +61,7 @@ fn serialize_analyze_request_enums_use_snake_case() {
         prompt: "extract".into(),
         schema_id: Some("invoice-v1".into()),
         options: vision_assistant::domain::model::GenerationOptions::default(),
+        verify: false,
     };
     let json = serde_json::to_value(&request).expect("serializable request");
     assert_eq!(json["task"], "document_extraction");

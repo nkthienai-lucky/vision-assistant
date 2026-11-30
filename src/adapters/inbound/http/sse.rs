@@ -380,6 +380,7 @@ mod tests {
             prompt: "prompt".to_owned(),
             schema_id: None,
             options: Default::default(),
+            verify: false,
         }
     }
 

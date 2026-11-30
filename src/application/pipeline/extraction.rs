@@ -10,7 +10,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::application::pipeline::preprocess::{Limits, PreprocessError, validate_and_decode};
 use crate::domain::model::{
-    AnalyzeRequest, AnalyzeResponse, ProviderKind, VisionTask, audit_remote_consent,
+    AnalyzeRequest, AnalyzeResponse, ProviderKind, Verification, VisionTask, audit_remote_consent,
 };
 use crate::domain::policy::PolicyGate;
 use crate::domain::ports::{
@@ -20,9 +20,9 @@ use crate::domain::validator::{
     ExtractedDocument, SCHEMA_VERSION, ValidationError, parse_amount_text, validate_document,
 };
 
-pub const PIPELINE_VERSION: &str = "v1";
+pub const PIPELINE_VERSION: &str = "v2";
 /// Fixed identifier of the extraction prompt template sent to the VLM.
-pub const EXTRACTION_PROMPT_VERSION: &str = "extract-v1";
+pub const EXTRACTION_PROMPT_VERSION: &str = "extract-v2";
 
 /// Redacted stage notifications. Values are fixed identifiers, never content.
 pub trait TraceSink: Send + Sync {
@@ -117,16 +117,14 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
         self.trace.record("preprocess");
         let image = validate_and_decode(&request.image.bytes, &request.image.mime, &self.limits)?;
 
-        self.trace.record("ocr");
-        let ocr: OcrResult = self
-            .ocr
-            .recognize(&image.bytes)
-            .await
-            .map_err(PipelineError::Ocr)?;
-
+        // The VLM reads the preprocessed image directly (upright, bounded
+        // size). Measured on the smoke set, gemma4 alone is more accurate and
+        // twice as fast as OCR text + VLM, because no second model has to be
+        // swapped onto an 8 GB GPU.
         self.trace.record("vlm");
         let mut vlm_request = request.clone();
-        vlm_request.prompt = format!("{}\nOCR text:\n{}", request.prompt, ocr.text);
+        vlm_request.image.bytes.clone_from(&image.bytes);
+        vlm_request.image.mime.clone_from(&image.mime);
         let output: ProviderOutput = self
             .vlm
             .analyze(vlm_request)
@@ -145,18 +143,32 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
         let mut structured = Some(value.clone());
         let mut warnings = Vec::new();
         let mut needs_review = false;
+        let mut verification = Verification::NotVerified;
+        let mut ocr_latency_ms = 0;
         match request.schema_id.as_deref() {
             Some(schema_id) => {
                 let report = validate_document(&value, schema_id)?;
                 warnings = report.warnings;
                 needs_review = report.needs_review;
                 if let Some(document) = &report.normalized {
-                    corroborate_critical_fields(
-                        &ocr.text,
-                        document,
-                        &mut warnings,
-                        &mut needs_review,
-                    );
+                    if request.verify && request.task == VisionTask::DocumentExtraction {
+                        // Independent check: a schema says a value is
+                        // well-formed, OCR says the document contains it.
+                        self.trace.record("ocr");
+                        let ocr: OcrResult = self
+                            .ocr
+                            .recognize(&image.bytes)
+                            .await
+                            .map_err(PipelineError::Ocr)?;
+                        ocr_latency_ms = ocr.latency_ms;
+                        corroborate_critical_fields(
+                            &ocr.text,
+                            document,
+                            &mut warnings,
+                            &mut needs_review,
+                        );
+                        verification = Verification::OcrCorroborated;
+                    }
                     structured = Some(
                         serde_json::to_value(document)
                             .map_err(|error| PipelineError::Internal(error.to_string()))?,
@@ -189,8 +201,9 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             text: output.text,
             structured,
             warnings,
-            latency_ms: ocr.latency_ms.saturating_add(output.latency_ms),
+            latency_ms: ocr_latency_ms.saturating_add(output.latency_ms),
             needs_review,
+            verification,
         })
     }
 }

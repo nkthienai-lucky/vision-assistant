@@ -113,6 +113,7 @@ fn image_question_request() -> AnalyzeRequest {
         prompt: "How many people?".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     }
 }
 
@@ -128,6 +129,7 @@ fn extraction_request_with_schema(schema_id: &str) -> AnalyzeRequest {
         prompt: "Extract fields".to_owned(),
         schema_id: Some(schema_id.to_owned()),
         options: Default::default(),
+        verify: false,
     }
 }
 

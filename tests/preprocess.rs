@@ -153,13 +153,15 @@ fn applies_exif_orientation_and_records_transform() {
 }
 
 #[test]
-fn oriented_bytes_are_reencoded_as_upright_png() {
+fn oriented_jpeg_is_reencoded_upright_and_stays_jpeg() {
     let bytes = jpeg_with_exif_orientation(6);
     let result = validate_and_decode(&bytes, "image/jpeg", &Limits::default())
         .expect("JPEG with EXIF orientation must decode");
-    assert_eq!(result.mime, "image/png");
+    // A full-resolution PNG re-encode of a phone photo can exceed the provider
+    // byte cap; photos stay JPEG.
+    assert_eq!(result.mime, "image/jpeg");
 
-    let upright = image::load_from_memory(&result.bytes).expect("re-encoded PNG must decode");
+    let upright = image::load_from_memory(&result.bytes).expect("re-encoded JPEG must decode");
     assert_eq!(upright.width(), 2);
     assert_eq!(upright.height(), 4);
     let top_left = upright.to_rgb8().get_pixel(0, 0).0;
@@ -190,4 +192,23 @@ fn pdf_input_is_reported_as_an_unwired_path_not_corrupt_bytes() {
 
     let message = format!("{error}");
     assert!(message.contains("PDF"), "{message}");
+}
+
+#[test]
+fn large_images_are_downscaled_to_the_long_edge_limit() {
+    let bytes = valid_png_fixture(4000, 3000);
+    let image = validate_and_decode(&bytes, "image/png", &Limits::default()).unwrap();
+    assert_eq!((image.width, image.height), (2048, 1536));
+    assert!(image.transforms.iter().any(|t| t.starts_with("resize=")));
+    let decoded = image::load_from_memory(&image.bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (2048, 1536));
+    assert_eq!(image.mime, "image/png");
+}
+
+#[test]
+fn images_within_the_limit_pass_through_unchanged() {
+    let bytes = valid_png_fixture(1654, 2339 / 2);
+    let image = validate_and_decode(&bytes, "image/png", &Limits::default()).unwrap();
+    assert_eq!(image.bytes, bytes);
+    assert!(image.transforms.is_empty());
 }

@@ -38,6 +38,7 @@ fn large_request_body() -> Vec<u8> {
         prompt: "What is in this image?".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     };
     serde_json::to_vec(&request).expect("serialize request")
 }
@@ -85,6 +86,7 @@ async fn analyze_rejects_an_image_above_the_25_mib_decoded_cap() {
         prompt: "What is in this image?".to_owned(),
         schema_id: None,
         options: Default::default(),
+        verify: false,
     };
     let body = serde_json::to_vec(&request).expect("serialize request");
     assert!(
