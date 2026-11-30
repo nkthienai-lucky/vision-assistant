@@ -7,7 +7,11 @@ PDF chưa được nối vào pipeline (xem Hạn chế).
 - **Control plane:** Rust + Axum (private, mặc định loopback, chỉ ra ngoài qua Tunnel).
 - **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
 - **Inference:** Ollama / llama-server (local), Modal GPU (demo công khai).
-- **Validation:** JSON Schema v1 + business rules, mọi output có `needs_review`.
+- **Pipeline v2:** VLM (`gemma4:e4b`) đọc thẳng ảnh đã chuẩn hoá → JSON theo schema
+  (grammar ép đủ khoá) → validator. Tuỳ chọn `verify`: OCR (`glm-ocr`) đối chiếu
+  từng trường để bắt mâu thuẫn.
+- **Validation:** JSON Schema v1 + business rules, mọi output có `needs_review`
+  và `verification` (`not_verified` / `ocr_corroborated`).
 
 ## Kiến trúc
 
@@ -15,9 +19,13 @@ PDF chưa được nối vào pipeline (xem Hạn chế).
 Browser (ui/) ──► Worker (edge/) ──► D1 (job state) ──► Queue (id only)
                        │                      │
                        ├─► R2 presigned PUT ──┘
-                       └─► private Axum gateway (Rust) ──► OCR ──► VLM ──► schema v1
-                                                                        │
-                                              Modal GPU (demo mẫu) ◄────┘
+                       └─► private Axum gateway (Rust)
+                              preprocess (EXIF xoay, thu về cạnh dài 2048 px)
+                                 └─► VLM gemma4 (1 model thường trú trên GPU)
+                                        └─► validator schema v1 + luật nghiệp vụ
+                                               └─► [verify=true] OCR glm-ocr → đối chiếu
+                                                    tổng tiền / MST / ngày / tên / tiền tệ
+                              Modal GPU (demo mẫu, chưa nối queue)
 ```
 
 Hai control plane không được cùng public: Worker là entrypoint duy nhất. Axum
@@ -68,13 +76,13 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # Optional: set one local-only token here and in Terminal 3 to enable gateway auth.
 # Uncomment this line and the matching line in Terminal 3, using the same token.
 # export GATEWAY_AUTH_TOKEN='your-local-development-token'
-ollama list  # confirm glm-ocr:latest is installed; no pull if already present
-# Runtime smoke 2026-11-29: same model returned non-empty responses through
-# /api/generate (OCR) and /api/chat (VLM); this is not an accuracy ranking.
+ollama list  # cần gemma4:e4b và glm-ocr:latest
+# Chọn theo benchmark 2026-11-30 (xem "Đánh giá"): gemma4 đọc thẳng ảnh đúng 95.7%
+# trường, p50 8.3 s; glm-ocr chỉ dùng khi request bật verify.
+export VLM_MODEL=gemma4:e4b
 export OCR_MODEL=glm-ocr:latest
-export VLM_MODEL=glm-ocr:latest
 # Rust does not automatically load .env; keep both model IDs explicit here.
-cargo run                  # gateway at http://127.0.0.1:8080
+cargo run --release        # gateway at http://127.0.0.1:8080
 ```
 
 Terminal 3 — run the UI dev proxy (token is server-side, never exposed to JS):
@@ -88,12 +96,9 @@ Terminal 3 — run the UI dev proxy (token is server-side, never exposed to JS):
 cd ui && npm run dev
 ```
 
-`README` trước đây gợi `ollama pull gemma4:e4b` nhưng code mặc định
-`qwen2.5vl:7b` — hai lựa chọn không khớp. `glm-ocr:latest` ở trên chỉ được
-kiểm tra tương thích endpoint và response khác rỗng bằng ảnh tổng hợp; **chưa có
-đánh giá độ chính xác** trên ảnh hóa đơn/biên nhận có nhãn. Vì vậy gateway hiện
-**bắt buộc** `OCR_MODEL` và `VLM_MODEL`; thiếu sẽ thoát với lỗi cấu hình. Không
-model nào được phong làm default về chất lượng trước khi có eval report.
+Mở http://127.0.0.1:5173 → tab "Tài liệu riêng tư" → chọn loại chứng từ (hoá đơn /
+biên lai), tuỳ chọn "Đối chiếu OCR", chọn ảnh → "Phân tích local". Gateway vẫn
+**bắt buộc** `OCR_MODEL` và `VLM_MODEL` (không có default ngầm trong code).
 
 Gọi thử:
 
@@ -230,23 +235,52 @@ nói dối về điều đó. Nếu Queue từ chối message, row bị xoá đ�
 ## Đánh giá (evaluation)
 
 ```bash
-python eval/run_eval.py --provider mock \
-  --manifest eval/manifest.json --output eval/results/mock.json
+# Gateway + Ollama đang chạy (xem "Chạy local"); --verify bật đối chiếu OCR.
+VISION_ASSISTANT_GATEWAY=http://127.0.0.1:8080 python3 eval/run_eval.py \
+  --provider ollama --manifest eval/manifest.json --output eval/results/gemma4.json
 ```
 
-**Bộ smoke hiện là dữ liệu tổng hợp.** `eval/manifest.json` có 20 entry (8 clean,
-4 phone/skew, 4 small-text/table, 4 public sample). Ảnh được render từ dữ liệu giả
-bằng `eval/synth/generate.py` nên ground truth chính xác tuyệt đối, và manifest ghi
-`dataset.kind = "synthetic"` (báo cáo eval cũng chép lại trường này). Kết quả trên
-bộ này chỉ là **smoke test cho pipeline**, không phải chất lượng trên chứng từ thật.
-Chưa chạy model thật nào trên bộ này. Chi tiết nằm trong `eval/fixtures/README.md`.
+**Bộ smoke là dữ liệu tổng hợp** (`eval/synth/generate.py`, 20 ảnh: 8 hoá đơn sạch,
+4 ảnh chụp nghiêng, 4 biên lai chữ nhỏ, 4 biên lai mẫu). Ground truth chính xác tuyệt
+đối, nhưng ảnh render sạch dễ hơn chứng từ thật: số dưới đây là **smoke evidence cho
+pipeline, không phải chất lượng trên chứng từ thật**. Đo ngày 2026-11-30 trên RTX 5060
+8 GB (WSL2), Ollama 0.40.14, 3 request khởi động không tính, không có tiến trình khác
+dùng GPU trong lúc đo (script kiểm tra model lạ được nạp).
 
-Metrics: `score_extraction` (đúng/sai từng field, so sánh số cho tiền),
-`cer` (character error rate, NFC), `diacritic_error_rate` (chỉ tính dấu tiếng
-Việt — bắt lỗi mất dấu kiểu “hoa don” cho “hóa đơn”).
+| Cấu hình | Trường đúng | p50 | p95 | VRAM đỉnh | Ghi chú |
+|---|---|---|---|---|---|
+| **v2: gemma4:e4b đọc ảnh (mặc định)** | **95.7%** | **8.3 s** | **11.0 s** | 5.2 GB | 0 lần đổi model |
+| v2 + `verify` (glm-ocr đối chiếu) | 95.7% | 20.9 s | 24.2 s | 5.2 GB | +2 lần đổi model/ảnh |
+| v1: glm-ocr text → gemma4 | 81.4% | 19.7 s (TB) | — | 5.2 GB | pipeline cũ |
+| glm-ocr tự trích JSON | 45% | 2.9 s | 3.2 s | 2.9 GB | sai dấu, chép tiêu đề làm tên |
+| qwen3.5:9b (OCR text → VLM) | — | ~100 s | — | 6.7 GB | 12% chạy CPU; suy nghĩ tới 3436 token; dừng đo vì quá chậm |
 
-Mock provider trả kết quả rỗng: nó kiểm tra đường ống, không phải baseline chất
-lượng.
+Theo slice (mặc định): clean 96.4%, phone_skew 96.4%, small_text_table 96.4%,
+public_sample 92.9%. CER trung bình các trường chữ 0.003, lỗi dấu 0.0105.
+
+**Ví dụ đúng / sai (gemma4, mặc định):**
+- Đúng: invoice-01 — cả 7 trường, kể cả MST `9954124031`, số HĐ `3938761`, tổng
+  `7.974.720` đọc từ hoá đơn A4.
+- Đúng trên ảnh chụp nghiêng: invoice-10 (xoay 3–7°, méo phối cảnh, mờ) — đủ 7 trường.
+- Sai dấu: invoice-06 "Kỹ thuật **Hưng** Thịnh Phát" → "**HUNG**"; invoice-02 "Tường
+  **Vân**" → "**VĂN**"; receipt-07 "Bà **Tư**" → "**TU**". 6/140 trường sai, tất cả là
+  `supplier_name` sai một dấu.
+- Luật nghiệp vụ bắt lỗi: invoice-11 (ảnh nghiêng) tổng đúng nhưng cộng tiền hàng +
+  thuế lệch > 100.000 → `needs_review` (lỗi đọc ở trường không có trong ground truth).
+
+**Chế độ `verify` (đối chiếu OCR):** gắn cờ 1/20 (đúng là lỗi thật, ở trên), 0 cờ sai.
+Nó **không** bắt được 6 lỗi dấu: glm-ocr sai dấu tiếng Việt nhiều hơn gemma4 (WER ~40%),
+nên tên chỉ được đối chiếu ở mức chữ cái. `verify` có ích để bắt số bị bịa (tổng, MST,
+ngày) — trên bộ này gemma4 không bịa số nào — và tốn thêm ~12 s/ảnh. Mặc định tắt.
+
+Những lỗi đã tìm và sửa nhờ chạy thật (mỗi lỗi có test): JSON bị cắt vì model "suy
+nghĩ" vượt `max_tokens`; VRAM preflight từ chối mọi request sau request đầu; model đặt
+khoá `invoice_no_` do grammar không ép đủ khoá; UI luôn gửi schema hoá đơn cho biên lai;
+đối chiếu tiền tệ chỉ nhận chữ "vnd".
+
+Metrics: `score_extraction` (đúng/sai từng field, so sánh số cho tiền), `cer` và
+`diacritic_error_rate` (sau NFC + case-fold, giống field accuracy). Mock provider chỉ
+kiểm tra đường ống, không phải baseline chất lượng.
 
 ## Kiểm chứng toàn bộ
 
@@ -262,22 +296,28 @@ script thoát mã `1` nếu có bước bị bỏ qua, kèm thông báo
 
 ## VLM khác gì LLM + OCR?
 
-LLM + OCR là hai bước rời: OCR đọc ký tự, LLM ghép text thành JSON. Nó rất tốt
-khi ảnh phẳng, chữ rõ, và tệ khi layout phức tạp, chữ nghiêng, bảng trộn cột —
-vì OCR đã mất cấu trúc trước khi LLM nhìn thấy.
+LLM + OCR là hai bước rời: OCR đọc ký tự, LLM ghép text thành JSON. Mọi lỗi OCR (mất
+dấu, đọc sai số, vỡ bảng) đi thẳng vào LLM, và cấu trúc không gian đã mất trước khi
+LLM nhìn thấy.
 
-VLM nhìn ảnh trực tiếp, nên giữ được quan hệ không gian: ô “Tổng cộng” nằm cạnh
-con số nào, dấu chấm phân cách nghìn nằm ở đâu. Đổi lại VLM dễ “đọc” ra con số
-hợp lý nhưng sai ký tự, và tốn VRAM hơn nhiều.
+VLM nhìn ảnh trực tiếp nên giữ được quan hệ không gian: ô "Tổng cộng tiền thanh toán"
+nằm cạnh con số nào, dòng nào là người bán, dòng nào là người mua. Đo trên dự án này:
+gemma4 đọc thẳng ảnh đúng **95.7%** trường, còn đưa text OCR của glm-ocr vào cùng
+gemma4 chỉ **81.4%** và chậm gấp đôi; glm-ocr tự trích JSON chỉ **45%** (chép tiêu đề
+"HÓA ĐƠN GIÁ TRỊ GIA TĂNG" làm tên công ty, sai dấu, đọc tổng tiền lệch 1000 lần).
 
-Vì vậy pipeline ở đây không chọn phe: **OCR trước** để lấy text/box deterministic,
-**VLM sau** để escalate khi layout hoặc ngữ nghĩa mơ hồ, và **validator** quyết
-định cuối cùng. Câu hỏi chất lượng trả lời bằng số đo (CER, field accuracy), không
-bằng cảm nhận — hiện bộ đo đã sẵn sàng, dữ liệu nhãn thì chưa.
+Đổi lại VLM có thể "đọc" ra giá trị hợp lý nhưng sai ký tự (ở đây: sai một dấu trong
+tên), tốn VRAM hơn, và cần ngân sách token cho phần suy nghĩ. Vì vậy pipeline giữ hai
+lớp kiểm chứng: validator + luật nghiệp vụ (luôn chạy) và đối chiếu OCR độc lập (tuỳ
+chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng số đo, không bằng cảm nhận.
 
 ## Hạn chế đã biết
 
 - **Chỉ có smoke dataset tổng hợp:** chưa có bộ chứng từ thật có nhãn, nên chưa tuyên bố chất lượng trên dữ liệu thật.
+- **Dấu tiếng Việt trong tên:** lỗi còn lại duy nhất của gemma4 trên bộ smoke; OCR
+  verify không bắt được loại lỗi này. Người dùng cần nhìn lại tên nhà cung cấp.
+- **`verify` tốn ~12 s:** card 8 GB không chứa cùng lúc gemma4 (5.2 GB) và glm-ocr
+  (2.9 GB), nên mỗi request verify phải đổi model hai lần.
 - **PDF chưa nối:** `pipeline/pdf.rs` có helper text-layer nhưng `validate_and_decode`
   trả lỗi rõ ràng `PdfNotWired`; UI chỉ nhận ảnh.
 - **Demo chưa chạy inference:** chưa có Queue consumer gọi Modal; job demo dừng ở
@@ -295,7 +335,6 @@ bằng cảm nhận — hiện bộ đo đã sẵn sàng, dữ liệu nhãn thì
 - **Modal cold start:** vài chục giây cho lần gọi đầu; timeout 600s.
 - **Dấu tiếng Việt:** rủi ro cao nhất ở tiền và ngày; `diacritic_error_rate`
   tồn tại để đo đúng lỗi này.
-- **Không token streaming:** SSE hiện phát một `delta` chứa toàn bộ câu trả lời.
 - **Edge chưa deploy:** Worker có test + dry-run bundle, nhưng Static Assets
   chưa được nối vào `wrangler.jsonc` (build UI trước khi thêm binding `ASSETS`).
 - **Queue consumer chưa có:** message mang id, consumer sẽ gọi gateway qua Tunnel.
