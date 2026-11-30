@@ -153,6 +153,53 @@ python3 -I scripts/tests/test_smoke_local.py
 bash -n scripts/smoke_local.sh
 ```
 
+## Chạy qua model API (OpenAI-compatible)
+
+Gateway có thể dùng một model ở cloud thay cho Ollama local, qua bất kỳ endpoint
+`/chat/completions` tương thích OpenAI nào: OpenAI, Gemini (endpoint OpenAI),
+OpenRouter, vLLM, LM Studio, hoặc chính Ollama `/v1`. Pipeline giữ nguyên: cùng
+prompt `extract-v2`, cùng schema (gửi qua `response_format: json_schema`), validator,
+đối chiếu OCR và adaptive verify.
+
+```bash
+export VLM_PROVIDER=openai
+export VLM_API_BASE_URL=https://api.openai.com/v1   # gồm cả /v1
+export VLM_API_KEY=...                              # chỉ gửi qua header, không bao giờ ghi log
+export VLM_MODEL=<model có nhận ảnh>
+export OCR_MODEL=glm-ocr:latest                     # OCR verify vẫn chạy local bằng Ollama
+cargo run --release
+```
+
+| Biến | Mặc định | Dùng khi |
+|---|---|---|
+| `VLM_API_JSON_MODE` | `json_schema` | `json_schema_strict` (OpenAI strict), `json_object`, `off` (host không hỗ trợ) |
+| `VLM_API_MAX_TOKENS` / `VLM_API_MAX_TOKENS_FIELD` | `4096` / `max_tokens` | model reasoning của OpenAI cần `max_completion_tokens` |
+| `VLM_API_TEMPERATURE` | `0` | `none` nếu model từ chối tham số này |
+| `VLM_API_REASONING_FAST` / `VLM_API_REASONING_DEEP` | không gửi | `reasoning_effort` cho lượt đọc nhanh / lượt đọc lại (vd. Ollama `none`/`high`, OpenAI `minimal`/`high`). Thiếu `..._DEEP` thì adaptive tắt, vì đọc lại không có ý nghĩa |
+| `VLM_API_MAX_RETRIES` | `2` | retry có backoff cho 429/5xx và lỗi kết nối, tôn trọng `Retry-After` (tối đa 20 s); 400/401 không retry |
+| `GATEWAY_MAX_CONCURRENT` | `4` ở chế độ API, `1` với Ollama | số request xử lý cùng lúc |
+
+**Bảo mật:** model ở xa chỉ nhận ảnh khi request mang `privacy_mode` đã đồng ý
+(`cloud_assisted` / `explicit_consent`); `local_strict` bị trả `403 policy_denied` trước
+khi có byte nào rời máy, và mỗi request gửi ra ngoài phát một audit event không chứa nội
+dung. Tab riêng tư của UI mặc định là `local_strict`; phải tick “Cho phép gửi ảnh tới
+model API bên ngoài” thì mới gửi `cloud_assisted`. Endpoint loopback (vd. Ollama `/v1`)
+được coi là local.
+
+Ở chế độ API, preflight VRAM local tắt (GPU, nếu có, chỉ chạy glm-ocr), nên gateway
+chạy được trên máy không có GPU khi không dùng `verify`.
+
+**Đã kiểm thử end-to-end** bằng Ollama `/v1` (`VLM_API_BASE_URL=http://127.0.0.1:11434/v1`,
+`VLM_API_REASONING_FAST=none`, `VLM_API_REASONING_DEEP=high`, `--verify`): 20/20 ảnh,
+**96.4%** trường đúng, p50 8.8 s, gateway báo `provider: openai_compatible`. Chưa đo với
+một nhà cung cấp cloud thật (cần API key của bạn); khi có key, chạy:
+
+```bash
+VISION_ASSISTANT_GATEWAY=http://127.0.0.1:8080 python3 eval/run_eval.py \
+  --provider openai_compatible --manifest eval/manifest.json --verify \
+  --output eval/results/api.json
+```
+
 ## Demo công khai (Cloudflare Worker + Modal GPU)
 
 URL: https://vision-assistant-demo.khackho01125.workers.dev

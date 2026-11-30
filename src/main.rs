@@ -9,6 +9,10 @@ use vision_assistant::adapters::outgoing::provider::ocr::OcrEngine;
 use vision_assistant::adapters::outgoing::provider::ollama::{
     OllamaConfig, OllamaProvider, normalize_keep_alive,
 };
+use vision_assistant::adapters::outgoing::provider::openai_compat::{
+    JsonMode, OpenAiCompatConfig, OpenAiCompatProvider,
+};
+use vision_assistant::adapters::outgoing::provider::selected::SelectedVlm;
 use vision_assistant::adapters::outgoing::telemetry::init_logging;
 use vision_assistant::application::gpu_scheduler::{GpuProbe, GpuScheduler, StaticProbe};
 use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
@@ -84,6 +88,43 @@ async fn model_resident(client: &reqwest::Client, base_url: &str, model: &str) -
     !owned_resident_models(&resident, &[model.to_owned()]).is_empty()
 }
 
+/// `VLM_PROVIDER=openai`: an OpenAI-compatible host. The key comes only from
+/// `VLM_API_KEY` and is never logged.
+fn api_config_from_env(model: String) -> OpenAiCompatConfig {
+    let base_url = non_empty_env("VLM_API_BASE_URL")
+        .unwrap_or_else(|| panic!("VLM_API_BASE_URL must be set when VLM_PROVIDER=openai"));
+    let mut config = OpenAiCompatConfig::new(base_url, model);
+    config.api_key = non_empty_env("VLM_API_KEY");
+    if let Some(mode) = non_empty_env("VLM_API_JSON_MODE") {
+        config.json_mode = JsonMode::parse(&mode).unwrap_or_else(|| {
+            panic!("VLM_API_JSON_MODE must be json_schema, json_schema_strict, json_object or off")
+        });
+    }
+    if let Some(value) = non_empty_env("VLM_API_MAX_TOKENS") {
+        config.max_tokens = value.parse().expect("VLM_API_MAX_TOKENS must be a number");
+    }
+    if let Some(field) = non_empty_env("VLM_API_MAX_TOKENS_FIELD") {
+        config.max_tokens_field = field;
+    }
+    match non_empty_env("VLM_API_TEMPERATURE").as_deref() {
+        Some("none") => config.temperature = None,
+        Some(value) => {
+            config.temperature = Some(
+                value
+                    .parse()
+                    .expect("VLM_API_TEMPERATURE must be a number or none"),
+            );
+        }
+        None => {}
+    }
+    config.reasoning_fast = non_empty_env("VLM_API_REASONING_FAST");
+    config.reasoning_deep = non_empty_env("VLM_API_REASONING_DEEP");
+    if let Some(value) = non_empty_env("VLM_API_MAX_RETRIES") {
+        config.max_retries = value.parse().expect("VLM_API_MAX_RETRIES must be a number");
+    }
+    config
+}
+
 /// Optional `VLM_THINK=true|false`; unset keeps the model's own default.
 fn think_from_env() -> Option<bool> {
     match std::env::var("VLM_THINK")
@@ -142,14 +183,41 @@ async fn main() {
         keep_alive: keep_alive.clone(),
         ..defaults
     };
-    let adaptive = !matches!(non_empty_env("VLM_STRATEGY").as_deref(), Some("single"));
-    tracing::info!(
-        think = ?vlm_config.think,
-        keep_alive = %keep_alive,
-        adaptive,
-        "VLM generation config"
-    );
-    let owned_models = vec![ocr_model.clone(), vlm_model.clone()];
+    let use_api = match non_empty_env("VLM_PROVIDER").as_deref() {
+        None | Some("ollama") => false,
+        Some("openai" | "openai_compatible") => true,
+        Some(other) => panic!("VLM_PROVIDER must be ollama or openai, got {other:?}"),
+    };
+    let api_config = use_api.then(|| api_config_from_env(vlm_model.clone()));
+    let mut adaptive = !matches!(non_empty_env("VLM_STRATEGY").as_deref(), Some("single"));
+    if let Some(api) = &api_config {
+        // A re-read is only worth paying for when it can reason harder than
+        // the first read; without VLM_API_REASONING_DEEP it would repeat it.
+        adaptive &= api.reasoning_deep.is_some();
+        tracing::info!(
+            base_url = %api.base_url,
+            model = %api.model,
+            json_mode = ?api.json_mode,
+            key_configured = api.api_key.is_some(),
+            reasoning_fast = ?api.reasoning_fast,
+            reasoning_deep = ?api.reasoning_deep,
+            adaptive,
+            "VLM provider: OpenAI-compatible API"
+        );
+    } else {
+        tracing::info!(
+            think = ?vlm_config.think,
+            keep_alive = %keep_alive,
+            adaptive,
+            "VLM provider: Ollama"
+        );
+    }
+    // Only Ollama models this gateway loads may be evicted or warmed.
+    let owned_models = if use_api {
+        vec![ocr_model.clone()]
+    } else {
+        vec![ocr_model.clone(), vlm_model.clone()]
+    };
     if !matches!(
         non_empty_env("GATEWAY_WARMUP").as_deref(),
         Some("0" | "false")
@@ -164,6 +232,11 @@ async fn main() {
         let (vlm, ocr) = (vlm_model.clone(), ocr_model.clone());
         let keep = keep_alive.clone();
         tokio::spawn(async move {
+            if use_api {
+                // The VLM is hosted; only the local OCR model needs loading.
+                warm_up(client, base_url, ocr, keep).await;
+                return;
+            }
             warm_up(client.clone(), base_url.clone(), vlm.clone(), keep.clone()).await;
             warm_up(client.clone(), base_url.clone(), ocr, keep.clone()).await;
             if !model_resident(&client, &base_url, &vlm).await {
@@ -178,22 +251,32 @@ async fn main() {
     )
     .with_keep_alive(keep_alive.clone());
 
-    let vlm = OllamaProvider::with_config(
-        config.ollama_base_url.clone(),
-        vlm_model,
-        client.clone(),
-        vlm_config,
-    );
-    let pipeline = ExtractionPipeline::new(
-        ProviderKind::Ollama,
-        ocr,
-        vlm,
-        Limits::default(),
-        Arc::new(TracingSink),
-    )
-    .with_adaptive(adaptive);
+    let (kind, vlm) = match api_config {
+        Some(api) => (
+            ProviderKind::OpenaiCompatible,
+            SelectedVlm::OpenAiCompatible(OpenAiCompatProvider::new(api, client.clone())),
+        ),
+        None => (
+            ProviderKind::Ollama,
+            SelectedVlm::Ollama(OllamaProvider::with_config(
+                config.ollama_base_url.clone(),
+                vlm_model,
+                client.clone(),
+                vlm_config,
+            )),
+        ),
+    };
+    let pipeline =
+        ExtractionPipeline::new(kind, ocr, vlm, Limits::default(), Arc::new(TracingSink))
+            .with_adaptive(adaptive);
     let probe: Arc<dyn GpuProbe> = if config.dev_gpu_preflight_fail_open {
         tracing::warn!("DEV_GPU_PREFLIGHT_FAIL_OPEN is set; VRAM preflight is disabled");
+        Arc::new(StaticProbe::new(u64::MAX))
+    } else if use_api {
+        // The VLM runs at the provider; the local GPU (if any) only hosts the
+        // small OCR model, which Ollama sizes itself. A GPU-less host must
+        // not fail every request on a missing nvidia-smi.
+        tracing::info!("hosted VLM: local VRAM preflight disabled");
         Arc::new(StaticProbe::new(u64::MAX))
     } else {
         Arc::new(EvictingVramProbe::new(
@@ -201,7 +284,18 @@ async fn main() {
             OllamaIdleEvictor::new(&config.ollama_base_url, owned_models, client.clone()),
         ))
     };
-    let scheduler = GpuScheduler::with_probe(1, probe);
+    // One local GPU serialises Ollama work; a hosted VLM can take several
+    // requests at once (the local OCR still queues inside Ollama).
+    let max_concurrent = non_empty_env("GATEWAY_MAX_CONCURRENT")
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .expect("GATEWAY_MAX_CONCURRENT must be a positive number")
+        })
+        .unwrap_or(if use_api { 4 } else { 1 });
+    let scheduler = GpuScheduler::with_probe(max_concurrent, probe);
     let app = router_with_state_and_token(AppState::new(pipeline, scheduler), config.auth_token);
 
     // Loopback by default. A non-loopback bind requires the explicit

@@ -26,6 +26,9 @@ pub enum ProviderKind {
     LlamaCpp,
     Modal,
     WorkersAi,
+    /// Any OpenAI-compatible `/chat/completions` host (OpenAI, Gemini,
+    /// OpenRouter, vLLM, Ollama `/v1`). Locality is decided by its endpoint.
+    OpenaiCompatible,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -149,6 +152,7 @@ pub fn audit_remote_consent(provider: &ProviderKind, model: &str, privacy_mode: 
         ProviderKind::LlamaCpp => "llama_cpp",
         ProviderKind::Modal => "modal",
         ProviderKind::WorkersAi => "workers_ai",
+        ProviderKind::OpenaiCompatible => "openai_compatible",
     };
     let privacy_mode_label = match privacy_mode {
         PrivacyMode::LocalStrict => "local_strict",

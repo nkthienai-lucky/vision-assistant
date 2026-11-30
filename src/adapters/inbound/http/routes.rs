@@ -237,6 +237,14 @@ impl From<SchedulerError> for ApiError {
 
 impl From<PipelineError> for ApiError {
     fn from(error: PipelineError) -> Self {
+        // A consent refusal is not a malformed request: the client can fix it
+        // by choosing a consented privacy mode, so it gets its own code.
+        if matches!(error, PipelineError::Policy(_)) {
+            return Self {
+                status: StatusCode::FORBIDDEN,
+                body: json!({ "error": "policy_denied" }),
+            };
+        }
         if error.is_bad_request() {
             return Self {
                 status: StatusCode::BAD_REQUEST,
@@ -304,7 +312,12 @@ mod tests {
             assert_eq!(api.status, status, "{code}");
             assert_eq!(api.body, json!({ "error": code }));
         }
-        let bad = ApiError::from(PipelineError::Policy("x".into()));
+        let denied = ApiError::from(PipelineError::Policy("x".into()));
+        assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        assert_eq!(denied.body, json!({ "error": "policy_denied" }));
+        let bad = ApiError::from(PipelineError::Validation(
+            crate::domain::validator::ValidationError::UnsupportedSchema("x".into()),
+        ));
         assert_eq!(bad.status, StatusCode::BAD_REQUEST);
         assert_eq!(bad.body, json!({ "error": "invalid_request" }));
     }

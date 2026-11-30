@@ -213,3 +213,35 @@ describe("private analysis usability", () => {
     await waitFor(() => expect(screen.getByText("8,3 giây")).toBeTruthy());
   });
 });
+
+describe("hosted model consent", () => {
+  it("stays local_strict unless the visitor consents", async () => {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => VALID_RESULT } as Response);
+    vi.stubGlobal("fetch", fetch);
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    const file = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => new Uint8Array([1, 2, 3]).buffer });
+    selectPrivateFile(file);
+    await waitFor(() => expect(privateCalls(fetch).length).toBe(1));
+    expect(JSON.parse(privateCalls(fetch)[0][1].body as string).privacy_mode).toBe("local_strict");
+
+    fireEvent.click(screen.getByLabelText(/Cho phép gửi ảnh tới model API/));
+    fireEvent.click(screen.getByRole("button", { name: "Phân tích local" }));
+    await waitFor(() => expect(privateCalls(fetch).length).toBe(2));
+    expect(JSON.parse(privateCalls(fetch)[1][1].body as string).privacy_mode).toBe("cloud_assisted");
+  });
+
+  it("explains a policy refusal from a gateway with a hosted model", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: false, json: async () => ({ error: "policy_denied" }) } as Response),
+    );
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    const file = new File([new Uint8Array([1, 2, 3])], "a.png", { type: "image/png" });
+    Object.defineProperty(file, "arrayBuffer", { value: async () => new Uint8Array([1, 2, 3]).buffer });
+    selectPrivateFile(file);
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("model API bên ngoài"));
+  });
+});

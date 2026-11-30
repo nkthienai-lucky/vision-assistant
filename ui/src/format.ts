@@ -115,6 +115,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   internal_error: "Lỗi nội bộ của gateway.",
   invalid_gateway_response: "Gateway trả về dữ liệu không đúng định dạng.",
   gateway_error: "GPU cloud gặp lỗi khi xử lý. Thử lại sau ít phút.",
+  policy_denied:
+    "Gateway đang dùng model API bên ngoài. Tick ô “Cho phép gửi ảnh tới model API bên ngoài” nếu bạn đồng ý gửi ảnh này lên cloud.",
   rate_limited: "Bạn chạy demo quá nhanh. Đợi khoảng 1 phút rồi thử lại.",
   daily_limit_reached: "Demo đã hết lượt chạy GPU của hôm nay. Quay lại vào ngày mai.",
   demo_unavailable: "Demo GPU chưa được cấu hình trên máy chủ này.",

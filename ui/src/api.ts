@@ -107,6 +107,12 @@ export interface PrivateAnalyzeInput {
   requestId: string;
   /** Ask the gateway to corroborate fields against an OCR pass (slower). */
   verify?: boolean;
+  /**
+   * Explicit consent to send the image to a hosted model API when the gateway
+   * runs with VLM_PROVIDER=openai. Off means local_strict: the gateway then
+   * refuses any remote provider.
+   */
+  allowRemoteModel?: boolean;
 }
 
 export type Verification = "not_verified" | "ocr_corroborated";
@@ -122,12 +128,16 @@ export interface GatewayResult {
   vlm_passes: number;
 }
 
-/** The private tab talks to the local gateway only; it never leaves the machine. */
+/**
+ * The private tab talks to the local gateway. Without consent the request is
+ * local_strict, so the image cannot leave the machine even if the gateway is
+ * configured with a hosted model.
+ */
 export function buildPrivateAnalyzeRequest(input: PrivateAnalyzeInput): Record<string, unknown> {
   return {
     request_id: input.requestId,
     task: "document_extraction",
-    privacy_mode: "local_strict",
+    privacy_mode: input.allowRemoteModel ? "cloud_assisted" : "local_strict",
     image: { bytes: input.bytes, mime: input.mime },
     prompt: input.prompt,
     schema_id: input.schemaId,

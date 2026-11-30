@@ -45,6 +45,7 @@ export default function App() {
   // On by default: the OCR safety net lets the first read skip reasoning,
   // which is faster on average and catches misread totals and tax ids.
   const [verify, setVerify] = useState(true);
+  const [allowRemoteModel, setAllowRemoteModel] = useState(false);
   const [readiness, setReadiness] = useState<DemoReadiness | "checking">("checking");
   const [result, setResult] = useState<LocalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -142,6 +143,7 @@ export default function App() {
             : "Extract the invoice fields as JSON.",
         schemaId,
         verify,
+        allowRemoteModel,
         requestId: crypto.randomUUID(),
       });
       setResult({
@@ -232,9 +234,11 @@ export default function App() {
         </section>
       ) : (
         <section className="panel">
-          <p className="badge badge-info" role="note">
-            Tài liệu riêng tư — ảnh chỉ được xử lý trên máy này, không gửi lên cloud. Gateway:
-            127.0.0.1:8080 (đổi bằng biến GATEWAY_PROXY_TARGET khi chạy npm run dev).
+          <p className={`badge ${allowRemoteModel ? "" : "badge-info"}`} role="note">
+            {allowRemoteModel
+              ? "Đã cho phép gửi ảnh tới model API bên ngoài nếu gateway được cấu hình như vậy."
+              : "Tài liệu riêng tư — ảnh chỉ được xử lý trên máy này, không gửi lên cloud."}{" "}
+            Gateway: 127.0.0.1:8080 (đổi bằng biến GATEWAY_PROXY_TARGET khi chạy npm run dev).
           </p>
           <label>
             Loại chứng từ
@@ -254,6 +258,15 @@ export default function App() {
             />
             Đối chiếu OCR (khuyên dùng: đọc nhanh rồi kiểm tra tổng tiền, MST, ngày với văn bản OCR;
             chỉ đọc lại kỹ khi phát hiện sai lệch)
+          </label>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={allowRemoteModel}
+              onChange={(event) => setAllowRemoteModel(event.target.checked)}
+            />
+            Cho phép gửi ảnh tới model API bên ngoài (chỉ cần khi gateway chạy VLM_PROVIDER=openai
+            với một nhà cung cấp cloud)
           </label>
           <label>
             Tệp ảnh (PNG, JPEG, WEBP)

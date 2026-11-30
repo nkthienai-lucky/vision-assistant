@@ -36,6 +36,9 @@ PROVIDER_PRIVACY = {
     "ollama": "local_strict",
     "llama-cpp": "local_strict",
     "modal": "explicit_consent",
+    # Hosted API (VLM_PROVIDER=openai): eval images are synthetic, and a
+    # remote host may only receive content in a consented mode.
+    "openai_compatible": "cloud_assisted",
 }
 PROMPT = "Extract the invoice or receipt fields as JSON."
 RUNTIME_VERSION = "stage-a-eval-v1"
@@ -53,10 +56,13 @@ KNOWN_GATEWAY_ERRORS = {
     "ocr_failed",
     "ocr_timeout",
     "output_truncated",
+    "policy_denied",
     "vlm_failed",
     "vlm_timeout",
 }
-GATEWAY_PROVIDERS = {"ollama"}
+# Providers the gateway itself can run (VLM_PROVIDER=ollama|openai); the
+# report must show the same provider the gateway actually used.
+GATEWAY_PROVIDERS = {"ollama", "openai_compatible"}
 # Ask the gateway for its OCR corroboration pass (costs an OCR model swap).
 VERIFY = False
 
