@@ -7,8 +7,9 @@ import {
   demoJobAllowed,
   privateFlowSupported,
   type JobStatus,
+  type Verification,
 } from "./api";
-import { formatAmount, formatDate, reviewBadge } from "./format";
+import { describeWarning, errorMessage, formatAmount, formatDate, reviewBadge } from "./format";
 
 type Tab = "demo" | "private";
 
@@ -18,7 +19,10 @@ interface LocalResult {
   needs_review: boolean;
   warnings: string[];
   structured: Record<string, unknown> | null;
+  verification: Verification;
 }
+
+type SchemaId = "invoice_v1" | "receipt_v1";
 
 export default function App() {
   const [tab, setTab] = useState<Tab>("demo");
@@ -26,6 +30,8 @@ export default function App() {
   const [token, setToken] = useState("");
   const [sampleId, setSampleId] = useState(SAMPLE_IMAGES[0].id);
   const [file, setFile] = useState<File | null>(null);
+  const [schemaId, setSchemaId] = useState<SchemaId>("invoice_v1");
+  const [verify, setVerify] = useState(false);
   const [job, setJob] = useState<JobStatus | null>(null);
   const [result, setResult] = useState<LocalResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -91,8 +97,12 @@ export default function App() {
       const response = await gateway.analyze({
         bytes: Array.from(new Uint8Array(buffer)),
         mime: file.type,
-        prompt: "Extract the invoice or receipt fields as JSON.",
-        schemaId: file.type === "application/pdf" ? undefined : "invoice_v1",
+        prompt:
+          schemaId === "receipt_v1"
+            ? "Extract the receipt fields as JSON."
+            : "Extract the invoice fields as JSON.",
+        schemaId,
+        verify,
         requestId: crypto.randomUUID(),
       });
       setResult({
@@ -101,9 +111,10 @@ export default function App() {
         needs_review: response.needs_review,
         warnings: response.warnings ?? [],
         structured: response.structured ?? null,
+        verification: response.verification,
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "private_failed");
+      setError(errorMessage(cause instanceof Error ? cause.message : "request_failed"));
     } finally {
       setBusy(false);
     }
@@ -119,7 +130,9 @@ export default function App() {
     }
   }
 
-  const badge = result ? reviewBadge(result.needs_review, result.warnings) : null;
+  const badge = result
+    ? reviewBadge(result.needs_review, result.warnings, result.verification)
+    : null;
   const fields = result?.structured ?? {};
 
   return (
@@ -188,6 +201,24 @@ export default function App() {
             Tài liệu riêng tư — local strict, không rời máy này. Proxy dùng gateway loopback tại 127.0.0.1:8080 mặc định; quản trị viên có thể đổi GATEWAY_PROXY_TARGET trong cấu hình server (chỉ địa chỉ loopback).
           </p>
           <label>
+            Loại chứng từ
+            <select
+              value={schemaId}
+              onChange={(event) => setSchemaId(event.target.value as SchemaId)}
+            >
+              <option value="invoice_v1">Hoá đơn GTGT</option>
+              <option value="receipt_v1">Biên lai / phiếu thanh toán</option>
+            </select>
+          </label>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={verify}
+              onChange={(event) => setVerify(event.target.checked)}
+            />
+            Đối chiếu OCR (chậm hơn ~20 giây, kiểm tra từng trường với văn bản OCR)
+          </label>
+          <label>
             Tệp ảnh (PNG, JPEG, WEBP)
             <input
               type="file"
@@ -217,15 +248,24 @@ export default function App() {
           <p className={`badge ${badge.tone === "warn" ? "" : "badge-info"}`} role="status">
             {badge.label}
           </p>
+          {result.warnings.length > 0 ? (
+            <ul className="warnings">
+              {result.warnings.map((warning) => (
+                <li key={warning}>{describeWarning(warning)}</li>
+              ))}
+            </ul>
+          ) : null}
           <dl>
             <dt>Model</dt>
             <dd>{result.model}</dd>
             <dt>Latency</dt>
             <dd>{result.latency_ms} ms</dd>
-            <dt>Số cảnh báo</dt>
-            <dd>{result.warnings.length}</dd>
             <dt>Nhà cung cấp</dt>
             <dd>{String(fields.supplier_name ?? "—")}</dd>
+            <dt>Mã số thuế</dt>
+            <dd>{String(fields.tax_id ?? "—")}</dd>
+            <dt>Số hoá đơn</dt>
+            <dd>{String(fields.invoice_no ?? "—")}</dd>
             <dt>Ngày</dt>
             <dd>{formatDate(fields.issue_date as string | null)}</dd>
             <dt>Tổng tiền</dt>

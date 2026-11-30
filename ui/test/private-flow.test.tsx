@@ -71,3 +71,80 @@ describe("private analysis flow", () => {
     expect(privateFlowSupported(true)).toBe(true);
   });
 });
+
+function stubGateway(payload: unknown, ok = true, status = 200) {
+  const fetch = vi.fn().mockResolvedValue({
+    ok,
+    status,
+    json: async () => payload,
+  } as Response);
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+}
+
+function pngFile(name = "doc.png") {
+  const file = new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
+  Object.defineProperty(file, "arrayBuffer", {
+    value: async () => new Uint8Array([1, 2, 3]).buffer,
+  });
+  return file;
+}
+
+function sentBody(fetch: ReturnType<typeof vi.fn>) {
+  return JSON.parse(fetch.mock.calls[0][1].body as string);
+}
+
+describe("private analysis options", () => {
+  it("sends the receipt schema when the document type is a receipt", async () => {
+    const fetch = stubGateway(VALID_RESULT);
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    fireEvent.change(screen.getByLabelText("Loại chứng từ"), { target: { value: "receipt_v1" } });
+    selectPrivateFile(pngFile());
+
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    expect(sentBody(fetch).schema_id).toBe("receipt_v1");
+    expect(sentBody(fetch).verify).toBe(false);
+  });
+
+  it("requests OCR verification when the box is ticked", async () => {
+    const fetch = stubGateway({ ...VALID_RESULT, verification: "ocr_corroborated" });
+    render(<App />);
+    fireEvent.click(screen.getByRole("tab", { name: "Tài liệu riêng tư" }));
+    fireEvent.click(screen.getByLabelText(/Đối chiếu OCR/));
+    selectPrivateFile(pngFile());
+
+    await waitFor(() => expect(screen.getByText("Đã đối chiếu OCR")).toBeTruthy());
+    expect(sentBody(fetch).schema_id).toBe("invoice_v1");
+    expect(sentBody(fetch).verify).toBe(true);
+  });
+
+  it("does not claim a check that did not happen", async () => {
+    stubGateway({ ...VALID_RESULT, verification: "not_verified" });
+    render(<App />);
+    selectPrivateFile(pngFile());
+    await waitFor(() => expect(screen.getByText("Chưa đối chiếu OCR")).toBeTruthy());
+    expect(screen.queryByText("Đã kiểm tra")).toBeNull();
+  });
+
+  it("names the flagged fields in Vietnamese", async () => {
+    stubGateway({
+      ...VALID_RESULT,
+      needs_review: true,
+      verification: "ocr_corroborated",
+      warnings: ["total_amount not corroborated by OCR text", "invalid issue_date"],
+    });
+    render(<App />);
+    selectPrivateFile(pngFile());
+    await waitFor(() => expect(screen.getByText("Cần kiểm tra")).toBeTruthy());
+    expect(screen.getByText(/Tổng tiền: không khớp với OCR/)).toBeTruthy();
+    expect(screen.getByText(/Ngày: giá trị không hợp lệ/)).toBeTruthy();
+  });
+
+  it("explains gateway errors in Vietnamese", async () => {
+    stubGateway({ error: "gpu_saturated", retry_after: 5 }, false, 503);
+    render(<App />);
+    selectPrivateFile(pngFile());
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("GPU đang bận"));
+  });
+});

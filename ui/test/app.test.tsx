@@ -85,7 +85,7 @@ describe("App host trust enforcement", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(
-        "invalid_gateway_response",
+        "Gateway trả về dữ liệu không đúng định dạng",
       );
     });
     expect(screen.queryByText("Kết quả local")).toBeNull();

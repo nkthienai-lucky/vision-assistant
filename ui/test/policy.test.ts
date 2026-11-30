@@ -154,6 +154,7 @@ describe("gateway response validation", () => {
       needs_review: true,
       warnings: [],
       structured: null,
+      verification: "not_verified",
     });
   });
 });

@@ -103,6 +103,19 @@ export interface PrivateAnalyzeInput {
   prompt: string;
   schemaId?: string;
   requestId: string;
+  /** Ask the gateway to corroborate fields against an OCR pass (slower). */
+  verify?: boolean;
+}
+
+export type Verification = "not_verified" | "ocr_corroborated";
+
+export interface GatewayResult {
+  model: string;
+  latency_ms: number;
+  needs_review: boolean;
+  warnings: string[];
+  structured: Record<string, unknown> | null;
+  verification: Verification;
 }
 
 /** The private tab talks to the local gateway only; it never leaves the machine. */
@@ -114,6 +127,7 @@ export function buildPrivateAnalyzeRequest(input: PrivateAnalyzeInput): Record<s
     image: { bytes: input.bytes, mime: input.mime },
     prompt: input.prompt,
     schema_id: input.schemaId,
+    verify: input.verify ?? false,
   };
 }
 
@@ -154,7 +168,7 @@ export class GatewayClient {
   /** Uses the same-origin local dev proxy; the browser never receives the gateway token. */
   async analyze(
     input: PrivateAnalyzeInput,
-  ): Promise<{ model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null }> {
+  ): Promise<GatewayResult> {
     if (this.baseUrl !== "/api/private") {
       throw new Error("private_proxy_required");
     }
@@ -262,7 +276,7 @@ export class EdgeClient {
 /** Reject malformed gateway output before it reaches render or .toUpperCase(). */
 export function parseGatewayResult(
   payload: unknown,
-): { model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null } {
+): GatewayResult {
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("invalid_gateway_response");
   }
@@ -287,5 +301,7 @@ export function parseGatewayResult(
     needs_review: body.needs_review,
     warnings: (body.warnings as string[] | undefined) ?? [],
     structured: (body.structured as Record<string, unknown> | null) ?? null,
+    // Older gateways omit the field; never assume a check that is not stated.
+    verification: body.verification === "ocr_corroborated" ? "ocr_corroborated" : "not_verified",
   };
 }

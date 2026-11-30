@@ -54,7 +54,14 @@ describe("reviewBadge", () => {
     });
   });
 
-  it("marks clean results", () => {
-    expect(reviewBadge(false, [])).toEqual({ label: "Đã kiểm tra", tone: "ok" });
+  it("does not claim an OCR check that did not run", () => {
+    expect(reviewBadge(false, [])).toEqual({ label: "Chưa đối chiếu OCR", tone: "info" });
+  });
+
+  it("marks OCR-corroborated clean results", () => {
+    expect(reviewBadge(false, [], "ocr_corroborated")).toEqual({
+      label: "Đã đối chiếu OCR",
+      tone: "ok",
+    });
   });
 });

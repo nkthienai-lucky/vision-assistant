@@ -2,6 +2,31 @@ import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv4, isIPv6 } from "node:net";
+import { Agent } from "undici";
+
+/**
+ * Must outlast the gateway's worst case (idle-model eviction + OCR 120 s +
+ * VLM 420 s). Node's fetch otherwise gives up after 300 s and the UI would
+ * report an unreachable gateway that is still working.
+ */
+const UPSTREAM_TIMEOUT_MS = 660_000;
+const upstreamAgent = new Agent({
+  headersTimeout: UPSTREAM_TIMEOUT_MS,
+  bodyTimeout: UPSTREAM_TIMEOUT_MS,
+});
+
+function isTimeout(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: string }).code ?? "";
+  const cause = (error as { cause?: { code?: string; name?: string } }).cause;
+  return (
+    error.name === "TimeoutError" ||
+    /TIMEOUT/.test(code) ||
+    /TIMEOUT/.test(cause?.code ?? "") ||
+    cause?.name === "HeadersTimeoutError" ||
+    cause?.name === "BodyTimeoutError"
+  );
+}
 
 export function createPrivateGatewayHandler(
   target: string,
@@ -38,7 +63,8 @@ export function createPrivateGatewayHandler(
       headers,
       body: req as unknown as BodyInit,
       duplex: "half",
-    } as RequestInit & { duplex: "half" })
+      dispatcher: upstreamAgent,
+    } as RequestInit & { duplex: "half"; dispatcher: Agent })
       .then(async (upstream) => {
         res.statusCode = upstream.status;
         upstream.headers.forEach((value, name) => {
@@ -48,9 +74,10 @@ export function createPrivateGatewayHandler(
         });
         res.end(Buffer.from(await upstream.arrayBuffer()));
       })
-      .catch(() => {
-        res.statusCode = 502;
-        res.end(JSON.stringify({ error: "gateway_unreachable" }));
+      .catch((error: unknown) => {
+        const timedOut = isTimeout(error);
+        res.statusCode = timedOut ? 504 : 502;
+        res.end(JSON.stringify({ error: timedOut ? "gateway_timeout" : "gateway_unreachable" }));
       });
   };
 }
