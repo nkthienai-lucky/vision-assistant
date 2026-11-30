@@ -264,6 +264,7 @@ def evaluate(provider: str, manifest_path: Path, output_path: Path) -> int:
             },
             "generation_config": GENERATION_CONFIG,
             "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            "dataset": manifest.get("dataset", "undeclared"),
         },
         "totals": {
             "entries": len(manifest["entries"]),

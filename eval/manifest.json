@@ -1,21 +1,23 @@
 {
   "schema_version": 1,
-  "notes": "Ground truth must be filled from real documents. Entries with status needs_asset are skipped by the runner (exit code 2); do not replace them with synthetic images and claim they are real.",
+  "notes": "Synthetic smoke set: every image is rendered from fictional data by eval/synth/generate.py, so ground truth is exact. Results are pipeline smoke evidence only and must not be reported as real-document quality.",
   "entries": [
     {
       "id": "invoice-01",
       "path": "fixtures/invoice-01.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "2d5fe36713405dcaba6d375fb5a06118295c896a78939a1e8939fba8d738a979",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty TNHH MTV Thực phẩm Sạch Đồng Quê",
+        "issue_date": "2026-06-25",
+        "total_amount": 7974720,
+        "currency": "VND",
+        "tax_id": "9954124031",
+        "invoice_no": "3938761"
       }
     },
     {
@@ -23,15 +25,17 @@
       "path": "fixtures/invoice-02.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "003aea2281f4d7374cd719ae0509361c0c00bbfb52298c03d854b2a087673755",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty TNHH MTV Vật liệu Xây dựng Tường Vân",
+        "issue_date": "2026-08-18",
+        "total_amount": 68921280,
+        "currency": "VND",
+        "tax_id": "9914944921",
+        "invoice_no": "4587598"
       }
     },
     {
@@ -39,15 +43,17 @@
       "path": "fixtures/invoice-03.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "80da40f47e4ade61c4070dcbe65c52e4b021743f93f77888b811a5c306bf55b4",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty Cổ phần Nội thất Gỗ Mộc Lâm",
+        "issue_date": "2026-04-13",
+        "total_amount": 2844600,
+        "currency": "VND",
+        "tax_id": "9943975318",
+        "invoice_no": "4819347"
       }
     },
     {
@@ -55,15 +61,17 @@
       "path": "fixtures/invoice-04.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "1a6be947b392dba27a95904f822a378fbcffa9a29295357a7bca1282d5547132",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Doanh nghiệp Tư nhân Nội thất Gỗ Mộc Lâm",
+        "issue_date": "2026-08-06",
+        "total_amount": 20292800,
+        "currency": "VND",
+        "tax_id": "9977576178",
+        "invoice_no": "5149436"
       }
     },
     {
@@ -71,15 +79,17 @@
       "path": "fixtures/invoice-05.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "f17f4fe30bea6e67ec93357588b10ed5a550a8a7ca89d75e69f672ff31d67dea",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty TNHH MTV Kỹ thuật Hưng Thịnh Phát",
+        "issue_date": "2026-06-08",
+        "total_amount": 10954900,
+        "currency": "VND",
+        "tax_id": "9982537953",
+        "invoice_no": "0555749"
       }
     },
     {
@@ -87,15 +97,17 @@
       "path": "fixtures/invoice-06.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "d2c3ea8e2a70d9a09b8a4d459252af40f4c9ad708ef9799401844b02895f82f2",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Doanh nghiệp Tư nhân Kỹ thuật Hưng Thịnh Phát",
+        "issue_date": "2026-08-29",
+        "total_amount": 54988450,
+        "currency": "VND",
+        "tax_id": "9930230973",
+        "invoice_no": "7229647"
       }
     },
     {
@@ -103,15 +115,17 @@
       "path": "fixtures/invoice-07.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "0b08c1b357e9adf955240e141f01f95c7664855e0ba67175e463bbe5d92c2fee",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Doanh nghiệp Tư nhân Thực phẩm Sạch Đồng Quê",
+        "issue_date": "2026-06-03",
+        "total_amount": 62378100,
+        "currency": "VND",
+        "tax_id": "9951422380",
+        "invoice_no": "3226154"
       }
     },
     {
@@ -119,15 +133,17 @@
       "path": "fixtures/invoice-08.png",
       "document_type": "invoice_vn",
       "slice": "clean",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "c6349d69dfbfabb7dffa2575ef1678b1d485516fa9995f490c4dd643be23661a",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty TNHH MTV Vật liệu Xây dựng Tường Vân",
+        "issue_date": "2026-05-19",
+        "total_amount": 7045500,
+        "currency": "VND",
+        "tax_id": "9906478234",
+        "invoice_no": "2661974"
       }
     },
     {
@@ -135,15 +151,17 @@
       "path": "fixtures/invoice-09.jpg",
       "document_type": "invoice_vn",
       "slice": "phone_skew",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "0d7d95ac7ddc246731867dfc782ccee3e8158df8fec4381ccab129444480d9ba",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty Cổ phần Điện máy Quang Huy",
+        "issue_date": "2026-05-28",
+        "total_amount": 19449650,
+        "currency": "VND",
+        "tax_id": "9981725040",
+        "invoice_no": "4728993"
       }
     },
     {
@@ -151,15 +169,17 @@
       "path": "fixtures/invoice-10.jpg",
       "document_type": "invoice_vn",
       "slice": "phone_skew",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "8b148d22c1d684808a77d265b5f3f4c2a3df997340d458cefb2f440f2d1c0788",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Doanh nghiệp Tư nhân Thương mại Dịch vụ Ánh Dương Xanh",
+        "issue_date": "2026-09-14",
+        "total_amount": 38755200,
+        "currency": "VND",
+        "tax_id": "9976258715",
+        "invoice_no": "1185021"
       }
     },
     {
@@ -167,15 +187,17 @@
       "path": "fixtures/invoice-11.jpg",
       "document_type": "invoice_vn",
       "slice": "phone_skew",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "82d5ed1163e30dba894c18227c7985c9324f43732b6d4e7771e93d860c6707f6",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty TNHH Thương mại Dịch vụ Ánh Dương Xanh",
+        "issue_date": "2026-05-14",
+        "total_amount": 76755600,
+        "currency": "VND",
+        "tax_id": "9964113049",
+        "invoice_no": "2112993"
       }
     },
     {
@@ -183,15 +205,17 @@
       "path": "fixtures/invoice-12.jpg",
       "document_type": "invoice_vn",
       "slice": "phone_skew",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "1b87530fa40d36459b122c06ecee42d31870856a1344877c0976ea02a50f7ac2",
       "ground_truth": {
         "document_type": "invoice_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
-        "invoice_no": null
+        "supplier_name": "Công ty TNHH Kỹ thuật Hưng Thịnh Phát",
+        "issue_date": "2026-05-11",
+        "total_amount": 1370520,
+        "currency": "VND",
+        "tax_id": "9934632073",
+        "invoice_no": "8951094"
       }
     },
     {
@@ -199,13 +223,15 @@
       "path": "fixtures/receipt-01.png",
       "document_type": "receipt_vn",
       "slice": "small_text_table",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "d63695f0e426584debd197b850dfe63ba078fdd2e36cb053868a84b69d4bddc6",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
+        "supplier_name": "Siêu thị Mini Phú Quý",
+        "issue_date": "2026-01-16",
+        "total_amount": 1668000,
+        "currency": "VND",
         "tax_id": null,
         "invoice_no": null
       }
@@ -215,14 +241,16 @@
       "path": "fixtures/receipt-02.png",
       "document_type": "receipt_vn",
       "slice": "small_text_table",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "7001769dbb7f89a19a72eaa9fdc9cae5c1c2eae03cae65d38733c3e9710aaeed",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
+        "supplier_name": "Cửa hàng Trái cây Vườn Nhà",
+        "issue_date": "2026-05-16",
+        "total_amount": 1766000,
+        "currency": "VND",
+        "tax_id": "9989484702",
         "invoice_no": null
       }
     },
@@ -231,13 +259,15 @@
       "path": "fixtures/receipt-03.png",
       "document_type": "receipt_vn",
       "slice": "small_text_table",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "cf276a6df9856f4362547608c49fafa050d23d11762a47c900dd519e743e95e6",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
+        "supplier_name": "Tiệm Bánh mì Ông Bảy",
+        "issue_date": "2026-02-26",
+        "total_amount": 1122500,
+        "currency": "VND",
         "tax_id": null,
         "invoice_no": null
       }
@@ -247,13 +277,15 @@
       "path": "fixtures/receipt-04.png",
       "document_type": "receipt_vn",
       "slice": "small_text_table",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "ea916f970f223fb1941f4e643f53897756693adf036bd4c1b574bf3b11dcdc4c",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
+        "supplier_name": "Tiệm Bánh mì Ông Bảy",
+        "issue_date": "2026-02-14",
+        "total_amount": 1049500,
+        "currency": "VND",
         "tax_id": null,
         "invoice_no": null
       }
@@ -263,13 +295,15 @@
       "path": "fixtures/receipt-05.png",
       "document_type": "receipt_vn",
       "slice": "public_sample",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "2a598b533f2d14fb9cbf524bf8005c34bfcb2c3898382290200389035e6c2bb7",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
+        "supplier_name": "Cửa hàng Trái cây Vườn Nhà",
+        "issue_date": "2026-02-07",
+        "total_amount": 599500,
+        "currency": "VND",
         "tax_id": null,
         "invoice_no": null
       }
@@ -279,14 +313,16 @@
       "path": "fixtures/receipt-06.png",
       "document_type": "receipt_vn",
       "slice": "public_sample",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "f81965a820345eb58aea42ee7ea05f58f9024b8fdac401b362c4799495976115",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
-        "tax_id": null,
+        "supplier_name": "Tiệm Bánh mì Ông Bảy",
+        "issue_date": "2026-06-11",
+        "total_amount": 671000,
+        "currency": "VND",
+        "tax_id": "9944339099",
         "invoice_no": null
       }
     },
@@ -295,13 +331,15 @@
       "path": "fixtures/receipt-07.png",
       "document_type": "receipt_vn",
       "slice": "public_sample",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "019f386e3de133a68dcfa6af1aeb45ea5a676a8828c855760b4d644a954894e7",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
+        "supplier_name": "Cửa hàng Tạp hoá Bà Tư",
+        "issue_date": "2026-07-05",
+        "total_amount": 229500,
+        "currency": "VND",
         "tax_id": null,
         "invoice_no": null
       }
@@ -311,16 +349,25 @@
       "path": "fixtures/receipt-08.png",
       "document_type": "receipt_vn",
       "slice": "public_sample",
-      "status": "needs_asset",
+      "status": "ready",
+      "provenance": "synthetic",
+      "sha256": "14b43be7952468c442f44e56da030a70929b7867f4a4913e4b29e45794e1a730",
       "ground_truth": {
         "document_type": "receipt_vn",
-        "supplier_name": null,
-        "issue_date": null,
-        "total_amount": null,
-        "currency": null,
+        "supplier_name": "Quán Phở Gánh Hàng Rong",
+        "issue_date": "2026-01-26",
+        "total_amount": 162000,
+        "currency": "VND",
         "tax_id": null,
         "invoice_no": null
       }
     }
-  ]
+  ],
+  "dataset": {
+    "kind": "synthetic",
+    "generator": "eval/synth/generate.py",
+    "generator_version": "synth-vn-v1",
+    "seed": 20261130,
+    "license": "Generated for this repository; no third-party content."
+  }
 }

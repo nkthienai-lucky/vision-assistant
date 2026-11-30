@@ -83,6 +83,42 @@ def test_manifest_has_twenty_unique_entries_with_slices():
             assert (EVAL_DIR / entry["path"]).exists() is False
 
 
+def test_ready_fixtures_exist_and_match_recorded_digest():
+    import hashlib
+
+    manifest = json.loads((EVAL_DIR / "manifest.json").read_text(encoding="utf-8"))
+    for entry in manifest["entries"]:
+        if entry["status"] != "ready":
+            continue
+        image = EVAL_DIR / entry["path"]
+        assert image.exists(), entry["id"]
+        assert hashlib.sha256(image.read_bytes()).hexdigest() == entry["sha256"], entry["id"]
+        truth = entry["ground_truth"]
+        assert truth["document_type"] == entry["document_type"]
+        for field in ("supplier_name", "issue_date", "total_amount", "currency"):
+            assert truth[field] is not None, (entry["id"], field)
+
+
+def test_synthetic_manifest_declares_its_provenance():
+    manifest = json.loads((EVAL_DIR / "manifest.json").read_text(encoding="utf-8"))
+    if any(entry.get("provenance") == "synthetic" for entry in manifest["entries"]):
+        assert manifest["dataset"]["kind"] == "synthetic"
+
+
+def test_report_carries_dataset_provenance(tmp_path):
+    from run_eval import evaluate
+
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps({"dataset": {"kind": "synthetic", "seed": 1}, "entries": []}),
+        encoding="utf-8",
+    )
+    output = tmp_path / "report.json"
+    evaluate("mock", manifest_path, output)
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["provenance"]["dataset"] == {"kind": "synthetic", "seed": 1}
+
+
 def test_provider_identity_rejects_unsupported_gateway_providers(tmp_path):
     from run_eval import ProviderFailure, evaluate
 
@@ -336,17 +372,15 @@ def test_empty_gateway_manifest_cannot_qualify_as_quality_baseline(tmp_path):
     assert report["aggregate"] == {}
 
 
-def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):
-    output = tmp_path / "mock.json"
-
-    result = subprocess.run(
+def _run_cli(manifest_path, output):
+    return subprocess.run(
         [
             sys.executable,
             str(EVAL_DIR / "run_eval.py"),
             "--provider",
             "mock",
             "--manifest",
-            str(EVAL_DIR / "manifest.json"),
+            str(manifest_path),
             "--output",
             str(output),
         ],
@@ -356,14 +390,51 @@ def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):
         check=False,
     )
 
+
+def test_runner_exits_two_and_skips_assets_that_are_missing(tmp_path):
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "entries": [
+                    {
+                        "id": "absent",
+                        "path": "fixtures/absent.png",
+                        "document_type": "receipt_vn",
+                        "slice": "clean",
+                        "status": "ready",
+                        "ground_truth": {"document_type": "receipt_vn"},
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    output = tmp_path / "mock.json"
+
+    result = _run_cli(manifest_path, output)
+
     assert result.returncode == 2, result.stderr
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["provider"] == "mock"
     assert report["totals"]["completed"] == 0
-    assert report["totals"]["skipped"] == 20
+    assert report["totals"]["skipped"] == 1
     assert "skipped_missing_assets" in result.stderr
     assert report["quality_baseline"] is False
     assert report["aggregate"] == {}
+
+
+def test_mock_run_over_the_frozen_manifest_completes_without_a_baseline(tmp_path):
+    output = tmp_path / "mock.json"
+
+    result = _run_cli(EVAL_DIR / "manifest.json", output)
+
+    assert result.returncode == 0, result.stderr
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["totals"]["completed"] == 20
+    assert report["totals"]["skipped"] == 0
+    assert report["quality_baseline"] is False
+    assert report["provenance"]["dataset"]["kind"] == "synthetic"
 
 
 def test_amount_parser_rejects_ambiguous_separators():

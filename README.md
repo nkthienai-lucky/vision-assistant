@@ -211,11 +211,12 @@ python eval/run_eval.py --provider mock \
   --manifest eval/manifest.json --output eval/results/mock.json
 ```
 
-**Chưa có kết quả chất lượng.** `eval/manifest.json` có 20 entry (8 clean,
-4 phone/skew, 4 small-text/table, 4 public sample) nhưng tất cả đang ở trạng
-thái `needs_asset` với ground truth `null`, nên runner thoát mã 2 và báo
-`skipped_missing_assets`. Đây là câu trả lời trung thực: chưa có gì để tuyên bố.
-Quy trình điền asset và nhãn nằm trong `eval/fixtures/README.md`.
+**Bộ smoke hiện là dữ liệu tổng hợp.** `eval/manifest.json` có 20 entry (8 clean,
+4 phone/skew, 4 small-text/table, 4 public sample). Ảnh được render từ dữ liệu giả
+bằng `eval/synth/generate.py` nên ground truth chính xác tuyệt đối, và manifest ghi
+`dataset.kind = "synthetic"` (báo cáo eval cũng chép lại trường này). Kết quả trên
+bộ này chỉ là **smoke test cho pipeline**, không phải chất lượng trên chứng từ thật.
+Chưa chạy model thật nào trên bộ này. Chi tiết nằm trong `eval/fixtures/README.md`.
 
 Metrics: `score_extraction` (đúng/sai từng field, so sánh số cho tiền),
 `cer` (character error rate, NFC), `diacritic_error_rate` (chỉ tính dấu tiếng
@@ -253,7 +254,7 @@ bằng cảm nhận — hiện bộ đo đã sẵn sàng, dữ liệu nhãn thì
 
 ## Hạn chế đã biết
 
-- **Chưa có smoke dataset thật:** không có kết quả chất lượng nào được tuyên bố.
+- **Chỉ có smoke dataset tổng hợp:** chưa có bộ chứng từ thật có nhãn, nên chưa tuyên bố chất lượng trên dữ liệu thật.
 - **PDF chưa nối:** `pipeline/pdf.rs` có helper text-layer nhưng `validate_and_decode`
   trả lỗi rõ ràng `PdfNotWired`; UI chỉ nhận ảnh.
 - **Demo chưa chạy inference:** chưa có Queue consumer gọi Modal; job demo dừng ở
