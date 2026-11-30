@@ -15,6 +15,9 @@ use crate::domain::ports::{OcrRecognizer, OcrResult, ProviderError};
 
 const OCR_PROMPT: &str = "Text Recognition:";
 const OCR_NUM_CTX: u32 = 16384;
+/// A full A4 page reads in ~500 tokens; a repetition loop must stop long
+/// before it fills the context and holds the GPU slot.
+const OCR_MAX_TOKENS: u32 = 4096;
 const MAX_IMAGE_BYTES: usize = 25 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -27,6 +30,7 @@ pub struct OcrEngine {
 #[derive(Serialize)]
 struct GenerateOptions {
     num_ctx: u32,
+    num_predict: u32,
     temperature: u8,
 }
 
@@ -91,6 +95,7 @@ impl OcrEngine {
             stream: false,
             options: GenerateOptions {
                 num_ctx: OCR_NUM_CTX,
+                num_predict: OCR_MAX_TOKENS,
                 temperature: 0,
             },
         };
@@ -101,12 +106,12 @@ impl OcrEngine {
             .json(&body)
             .send()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
         if !status.is_success() {
             return Err(status_error(status, &text));
         }

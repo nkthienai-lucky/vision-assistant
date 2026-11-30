@@ -31,6 +31,11 @@ fn required_env(name: &str) -> String {
         .unwrap_or_else(|| panic!("{name} must be set explicitly (no silent model default)"))
 }
 
+/// Upper bound for one OCR call (cold load plus a full page).
+const OCR_TIMEOUT_SECS: u64 = 120;
+/// Upper bound for one VLM call (cold load plus a full thinking budget).
+const VLM_TIMEOUT_SECS: u64 = 420;
+
 #[tokio::main]
 async fn main() {
     let config = Config::from_env();
@@ -46,14 +51,22 @@ async fn main() {
     // eval report promotes it.
     let ocr_model = required_env("OCR_MODEL");
     let vlm_model = required_env("VLM_MODEL");
-    // A hung provider must not hold the single GPU slot forever.
+    // A hung provider must not hold the single GPU slot forever, but each
+    // stage gets a budget that fits its real work on an 8 GB GPU:
+    // OCR is a cold load (~20 s) plus <=4096 tokens; the VLM is a cold load
+    // plus up to 5120 thinking tokens at as little as ~40 tok/s with CPU offload.
+    let ocr_client = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(OCR_TIMEOUT_SECS))
+        .build()
+        .expect("failed to build the OCR HTTP client");
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(180))
+        .timeout(std::time::Duration::from_secs(VLM_TIMEOUT_SECS))
         .build()
         .expect("failed to build the HTTP client");
     let owned_models = vec![ocr_model.clone(), vlm_model.clone()];
-    let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, client.clone());
+    let ocr = OcrEngine::new(config.ollama_base_url.clone(), ocr_model, ocr_client);
     let vlm = OllamaProvider::new(config.ollama_base_url.clone(), vlm_model, client.clone());
     let pipeline = ExtractionPipeline::new(
         ProviderKind::Ollama,

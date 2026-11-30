@@ -38,6 +38,9 @@ pub enum ProviderError {
     RateLimited(String),
     #[error("remote provider error: {0}")]
     Remote(String),
+    /// The provider did not answer within the client timeout.
+    #[error("provider request timed out: {0}")]
+    Timeout(String),
     /// Generation stopped at the token limit, so the output is incomplete.
     #[error("provider output truncated at the token limit: {0}")]
     Truncated(String),
@@ -92,4 +95,15 @@ pub trait VisionProvider: Send + Sync {
     /// Locality is a policy input: a provider kind of `Ollama` says nothing about
     /// where its endpoint actually is, so every adapter reports its own endpoint.
     fn endpoint_is_local(&self) -> bool;
+}
+
+impl ProviderError {
+    /// Maps a transport error, keeping timeouts distinguishable from other failures.
+    pub fn from_transport(error: &reqwest::Error) -> Self {
+        if error.is_timeout() {
+            Self::Timeout(error.to_string())
+        } else {
+            Self::Request(error.to_string())
+        }
+    }
 }

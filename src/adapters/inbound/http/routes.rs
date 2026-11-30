@@ -177,6 +177,7 @@ where
     V: VisionProvider + 'static,
 {
     let pipeline = Arc::clone(&state.pipeline);
+    let request_id = request.request_id.clone();
     let response = state
         .scheduler
         .try_run(move || {
@@ -185,7 +186,11 @@ where
         })
         .await
         .map_err(ApiError::from)?;
-    let response = response.map_err(ApiError::from)?;
+    let response = response.map_err(|error| {
+        // Code only: provider messages can quote prompt or document text.
+        tracing::warn!(request_id = %request_id, error = error.code(), "analysis failed");
+        ApiError::from(error)
+    })?;
     Ok(Json(response))
 }
 
@@ -232,25 +237,21 @@ impl From<SchedulerError> for ApiError {
 
 impl From<PipelineError> for ApiError {
     fn from(error: PipelineError) -> Self {
-        if matches!(error, PipelineError::Provider(ProviderError::Truncated(_))) {
+        if error.is_bad_request() {
             return Self {
-                status: StatusCode::BAD_GATEWAY,
-                body: json!({ "error": "output_truncated" }),
+                status: StatusCode::BAD_REQUEST,
+                body: json!({ "error": "invalid_request" }),
             };
         }
-        let bad_request = matches!(
-            error,
-            PipelineError::Policy(_) | PipelineError::Preprocess(_) | PipelineError::Validation(_)
-        );
+        let status = match &error {
+            PipelineError::Ocr(ProviderError::Timeout(_))
+            | PipelineError::Provider(ProviderError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
+            PipelineError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            _ => StatusCode::BAD_GATEWAY,
+        };
         Self {
-            status: if bad_request {
-                StatusCode::BAD_REQUEST
-            } else {
-                StatusCode::BAD_GATEWAY
-            },
-            body: json!({
-                "error": if bad_request { "invalid_request" } else { "pipeline_failed" }
-            }),
+            status,
+            body: json!({ "error": error.code() }),
         }
     }
 }
@@ -260,16 +261,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn truncated_model_output_has_its_own_stable_error_code() {
-        let error = ApiError::from(PipelineError::Provider(ProviderError::Truncated(
-            "eval_count 1024".to_owned(),
-        )));
-        assert_eq!(error.status, StatusCode::BAD_GATEWAY);
-        assert_eq!(error.body, json!({ "error": "output_truncated" }));
-
-        let other = ApiError::from(PipelineError::Provider(ProviderError::Request(
-            "x".to_owned(),
-        )));
-        assert_eq!(other.body, json!({ "error": "pipeline_failed" }));
+    fn each_failure_has_its_own_stable_error_code() {
+        let cases = [
+            (
+                PipelineError::Provider(ProviderError::Truncated("x".into())),
+                StatusCode::BAD_GATEWAY,
+                "output_truncated",
+            ),
+            (
+                PipelineError::Provider(ProviderError::Timeout("x".into())),
+                StatusCode::GATEWAY_TIMEOUT,
+                "vlm_timeout",
+            ),
+            (
+                PipelineError::Ocr(ProviderError::Timeout("x".into())),
+                StatusCode::GATEWAY_TIMEOUT,
+                "ocr_timeout",
+            ),
+            (
+                PipelineError::Ocr(ProviderError::Request("x".into())),
+                StatusCode::BAD_GATEWAY,
+                "ocr_failed",
+            ),
+            (
+                PipelineError::Provider(ProviderError::InvalidResponse("x".into())),
+                StatusCode::BAD_GATEWAY,
+                "invalid_model_output",
+            ),
+            (
+                PipelineError::Provider(ProviderError::Request("x".into())),
+                StatusCode::BAD_GATEWAY,
+                "vlm_failed",
+            ),
+            (
+                PipelineError::Internal("x".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+            ),
+        ];
+        for (error, status, code) in cases {
+            let api = ApiError::from(error);
+            assert_eq!(api.status, status, "{code}");
+            assert_eq!(api.body, json!({ "error": code }));
+        }
+        let bad = ApiError::from(PipelineError::Policy("x".into()));
+        assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+        assert_eq!(bad.body, json!({ "error": "invalid_request" }));
     }
 }

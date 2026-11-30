@@ -45,6 +45,32 @@ pub enum PipelineError {
     Internal(String),
 }
 
+impl PipelineError {
+    /// Stable, content-free code for clients and logs.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Policy(_) => "policy_denied",
+            Self::Preprocess(_) => "invalid_image",
+            Self::Validation(_) => "validation_failed",
+            Self::Ocr(ProviderError::Timeout(_)) => "ocr_timeout",
+            Self::Ocr(_) => "ocr_failed",
+            Self::Provider(ProviderError::Timeout(_)) => "vlm_timeout",
+            Self::Provider(ProviderError::Truncated(_)) => "output_truncated",
+            Self::Provider(ProviderError::InvalidResponse(_)) => "invalid_model_output",
+            Self::Provider(_) => "vlm_failed",
+            Self::Internal(_) => "internal_error",
+        }
+    }
+
+    /// Caller errors, as opposed to provider or internal failures.
+    pub const fn is_bad_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Policy(_) | Self::Preprocess(_) | Self::Validation(_)
+        )
+    }
+}
+
 pub struct ExtractionPipeline<O, V> {
     provider: ProviderKind,
     ocr: O,

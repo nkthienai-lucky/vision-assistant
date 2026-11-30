@@ -47,9 +47,14 @@ GENERATION_CONFIG = {"temperature": 0.0, "max_tokens": 5120, "num_ctx": 8192}
 KNOWN_GATEWAY_ERRORS = {
     "gpu_preflight",
     "gpu_saturated",
+    "internal_error",
+    "invalid_model_output",
     "invalid_request",
+    "ocr_failed",
+    "ocr_timeout",
     "output_truncated",
-    "pipeline_failed",
+    "vlm_failed",
+    "vlm_timeout",
 }
 GATEWAY_PROVIDERS = {"ollama"}
 
@@ -65,9 +70,9 @@ def _post_json(url: str, payload: dict[str, Any], token: str | None) -> dict[str
         headers["authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        # The gateway gives each OCR/VLM call up to 180 s and a request swaps two
-        # models on an 8 GB GPU, so the client must outlast both calls.
-        timeout = float(os.environ.get("VISION_ASSISTANT_TIMEOUT_S", "420"))
+        # Must outlast the gateway's worst case: idle-model eviction (~15 s) +
+        # OCR (120 s) + VLM (420 s).
+        timeout = float(os.environ.get("VISION_ASSISTANT_TIMEOUT_S", "600"))
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:

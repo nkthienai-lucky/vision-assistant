@@ -89,12 +89,12 @@ impl LlamaCppProvider {
             .get(self.endpoint(path)?)
             .send()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
         if !status.is_success() {
             return Err(status_error(status, &text));
         }
@@ -201,6 +201,7 @@ fn probe_error(models: ProviderError, props: ProviderError) -> ProviderError {
         ProviderError::RateLimited(_) => ProviderError::RateLimited(detail),
         ProviderError::Remote(_) => ProviderError::Remote(detail),
         ProviderError::Truncated(_) => ProviderError::Truncated(detail),
+        ProviderError::Timeout(_) => ProviderError::Timeout(detail),
     }
 }
 
@@ -394,13 +395,13 @@ impl VisionProvider for LlamaCppProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
 
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
         if !status.is_success() {
             return Err(status_error(status, &text));
         }

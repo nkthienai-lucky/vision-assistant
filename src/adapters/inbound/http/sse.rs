@@ -47,6 +47,12 @@ pub enum StreamEvent {
         completion_tokens: u64,
         total_tokens: u64,
     },
+    /// The validated verdict, the same fields `/v1/analyze` returns.
+    Result {
+        structured: Option<Value>,
+        needs_review: bool,
+        warnings: Vec<String>,
+    },
     Completed,
     Error {
         error_class: String,
@@ -89,6 +95,7 @@ impl StreamEvent {
             Self::Started { .. } => "started",
             Self::Delta { .. } => "delta",
             Self::Usage { .. } => "usage",
+            Self::Result { .. } => "result",
             Self::Completed => "completed",
             Self::Error { .. } => "error",
         }
@@ -177,14 +184,7 @@ fn error_class(error: &Value) -> String {
 }
 
 fn pipeline_error_class(error: &PipelineError) -> &'static str {
-    match error {
-        PipelineError::Policy(_) => "policy_denied",
-        PipelineError::Preprocess(_) => "preprocess_failed",
-        PipelineError::Ocr(_) => "ocr_failed",
-        PipelineError::Provider(_) => "provider_failed",
-        PipelineError::Validation(_) => "validation_failed",
-        PipelineError::Internal(_) => "internal_error",
-    }
+    error.code()
 }
 
 fn scheduler_error_class(error: SchedulerError) -> &'static str {
@@ -221,8 +221,19 @@ async fn run_stream<O, V>(
     };
 
     let events = match outcome {
-        Ok(Ok(response)) => vec![StreamEvent::delta(response.text), StreamEvent::completed()],
-        Ok(Err(error)) => vec![StreamEvent::error(pipeline_error_class(&error))],
+        Ok(Ok(response)) => vec![
+            StreamEvent::delta(response.text),
+            StreamEvent::Result {
+                structured: response.structured,
+                needs_review: response.needs_review,
+                warnings: response.warnings,
+            },
+            StreamEvent::completed(),
+        ],
+        Ok(Err(error)) => {
+            tracing::warn!(error = error.code(), "streamed analysis failed");
+            vec![StreamEvent::error(pipeline_error_class(&error))]
+        }
         Err(error) => vec![StreamEvent::error(scheduler_error_class(error))],
     };
     for event in events {

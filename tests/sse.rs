@@ -124,6 +124,11 @@ async fn stream_route_emits_started_delta_completed_in_order() {
     let delta = text.find("event: delta").expect("delta event");
     let completed = text.find("event: completed").expect("completed event");
     assert!(started < delta && delta < completed, "{text}");
+    // Stream clients need the same verdict as /v1/analyze: structured output,
+    // needs_review and warnings, delivered before completion.
+    let result = text.find("event: result").expect("result event");
+    assert!(delta < result && result < completed, "{text}");
+    assert!(text.contains("\"needs_review\""), "{text}");
     assert!(
         !text.contains("OCR text"),
         "OCR text leaked into stream: {text}"

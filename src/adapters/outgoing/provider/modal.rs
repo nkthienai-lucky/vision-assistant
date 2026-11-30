@@ -113,13 +113,13 @@ impl VisionProvider for ModalProvider {
             .json(&body)
             .send()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
 
         let status = response.status();
         let text = response
             .text()
             .await
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .map_err(|error| ProviderError::from_transport(&error))?;
         if !status.is_success() {
             return Err(status_error(status, &text));
         }

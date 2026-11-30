@@ -27,6 +27,8 @@ async fn mock_server_with_response(body: &str) -> MockServer {
             .body_includes(r#""images":["#)
             .body_includes(r#""stream":false"#)
             .body_includes(r#""num_ctx":16384"#)
+            // A repetition loop must not run until the context is full.
+            .body_includes(r#""num_predict":4096"#)
             .body_includes(r#""temperature":0"#);
         then.status(200)
             .header("content-type", "application/json")

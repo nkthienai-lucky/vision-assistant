@@ -329,3 +329,24 @@ async fn default_options_leave_room_for_thinking_models() {
     request.options = Default::default();
     provider.analyze(request).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_request_that_outlives_the_client_timeout_is_a_timeout() {
+    let server = MockServer::start_async().await;
+    server.mock(|when, then| {
+        when.method(POST).path("/api/chat");
+        then.status(200)
+            .delay(std::time::Duration::from_millis(500))
+            .body(r#"{"message":{"content":"{}"},"done":true}"#);
+    });
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(100))
+        .build()
+        .unwrap();
+    let provider = OllamaProvider::new(server.base_url(), "gemma4:e4b".to_owned(), client);
+    let error = provider
+        .analyze(document_extraction_request_with_schema())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Timeout(_)), "{error:?}");
+}
