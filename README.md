@@ -35,7 +35,8 @@ inference local.
 git clone <repo> vision-assistant
 cd vision-assistant
 
-# Rust gateway
+# Rust gateway (include the standard rustup shim location)
+export PATH="$HOME/.cargo/bin:$PATH"
 cargo build
 
 # Edge Worker + UI
@@ -51,27 +52,48 @@ với Cloudflare dùng `wrangler secret put` (xem `edge/wrangler.jsonc`).
 
 ## Chạy local
 
-```bash
-ollama serve
-# Chọn model đã có eval report; không có default ngầm trong code.
-# Xem "Đánh giá" bên dưới — hiện chưa có báo cáo chất lượng nào.
-export OCR_MODEL=<model id đã đánh giá>
-export VLM_MODEL=<model id đã đánh giá>
-ollama pull "$OCR_MODEL"
-ollama pull "$VLM_MODEL"
+Terminal 1 — start Ollama in the foreground with the one-model-at-a-time settings
+(these must be set in this shell before startup):
 
-# Giữ một model trên GPU 8GB; tránh cạnh tranh VRAM.
+```bash
 export OLLAMA_MAX_LOADED_MODELS=1
 export OLLAMA_NUM_PARALLEL=1
+ollama serve
+```
 
-cp .env.example .env       # tuỳ chỉnh PORT, model
-cargo run                  # gateway tại http://127.0.0.1:8080
+Terminal 2 — select installed models and start the gateway (in a new shell):
+
+```bash
+export PATH="$HOME/.cargo/bin:$PATH"
+# Optional: set one local-only token here and in Terminal 3 to enable gateway auth.
+# Uncomment this line and the matching line in Terminal 3, using the same token.
+# export GATEWAY_AUTH_TOKEN='your-local-development-token'
+ollama list  # confirm glm-ocr:latest is installed; no pull if already present
+# Runtime smoke 2026-11-29: same model returned non-empty responses through
+# /api/generate (OCR) and /api/chat (VLM); this is not an accuracy ranking.
+export OCR_MODEL=glm-ocr:latest
+export VLM_MODEL=glm-ocr:latest
+# Rust does not automatically load .env; keep both model IDs explicit here.
+cargo run                  # gateway at http://127.0.0.1:8080
+```
+
+Terminal 3 — run the UI dev proxy (token is server-side, never exposed to JS):
+
+```bash
+# If gateway auth is configured, uncomment and use the identical local-only token
+# configured in Terminal 2; it is injected by the server and never exposed to JS.
+# export GATEWAY_AUTH_TOKEN='your-local-development-token'
+# Optional when gateway uses another loopback port (loopback targets only):
+# export GATEWAY_PROXY_TARGET=http://127.0.0.1:8080
+cd ui && npm run dev
 ```
 
 `README` trước đây gợi `ollama pull gemma4:e4b` nhưng code mặc định
-`qwen2.5vl:7b` — hai lựa chọn không khớp và **chưa model nào được đánh giá**.
-Vì vậy gateway hiện **bắt buộc** `OCR_MODEL` và `VLM_MODEL`; thiếu sẽ thoát với
-lỗi cấu hình. Không model nào được phong làm default trước khi có eval report.
+`qwen2.5vl:7b` — hai lựa chọn không khớp. `glm-ocr:latest` ở trên chỉ được
+kiểm tra tương thích endpoint và response khác rỗng bằng ảnh tổng hợp; **chưa có
+đánh giá độ chính xác** trên ảnh hóa đơn/biên nhận có nhãn. Vì vậy gateway hiện
+**bắt buộc** `OCR_MODEL` và `VLM_MODEL`; thiếu sẽ thoát với lỗi cấu hình. Không
+model nào được phong làm default về chất lượng trước khi có eval report.
 
 Gọi thử:
 
@@ -91,21 +113,22 @@ curl --no-buffer --request POST http://localhost:8080/v1/analyze/stream \
   --header 'Content-Type: application/json' --data @request.json
 ```
 
-Smoke local (cần Ollama đang chạy và 3 ảnh eval):
+Smoke local (cần Ollama và gateway đang chạy; dùng 3 ảnh tổng hợp trong
+`eval/fixtures/`). Nếu gateway bật auth, export cùng `GATEWAY_AUTH_TOKEN` vào shell
+chạy smoke; script truyền bearer token qua stdin của curl (không nằm trong argv) và
+không in token.
 
 ```bash
-bash scripts/smoke_local.sh  # requires VLM_MODEL from the gateway configuration above
+VLM_MODEL=gemma4:e4b bash scripts/smoke_local.sh
 ```
 
-`VLM_MODEL` is required so the smoke check can verify the response model
-identity against the model configured for the gateway; an empty or missing
-value fails before the inference requests are sent.
+`VLM_MODEL` là bắt buộc để smoke kiểm tra model trong response đúng với model
+gateway đang cấu hình; thiếu hoặc rỗng sẽ dừng trước khi gửi request.
 
 Script chỉ in metadata (provider, model, latency, needs_review, số warning,
-trạng thái schema (lấy từ cảnh báo validation của gateway) và peak VRAM đo được
-theo MiB) — không in nội dung ảnh, OCR text hay giá trị trích xuất. Nếu thiếu `nvidia-smi`, VRAM được báo là
-`unavailable`, không phải 0. Kiểm tra hợp đồng HTTP/parser không cần model hoặc
-ảnh thật:
+trạng thái schema lấy từ cảnh báo validation của gateway, và peak VRAM theo MiB):
+không in nội dung ảnh, OCR text hay giá trị trích xuất. Thiếu `nvidia-smi` thì VRAM
+báo `unavailable`, không phải 0. Kiểm tra hợp đồng HTTP/parser không cần model:
 
 ```bash
 python3 -I scripts/tests/test_smoke_local.py

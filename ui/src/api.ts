@@ -57,22 +57,6 @@ export function checkEdgeTrust(baseUrl: string, pageUrl: string): EdgeTrust {
   return { allowed: false, url: base, reason: "untrusted_edge_host" };
 }
 
-/** Private documents may only be sent to a loopback gateway. */
-export function checkGatewayTrust(baseUrl: string): EdgeTrust {
-  const base = baseUrl.trim();
-  const parsed = parseUrl(base);
-  if (!parsed) {
-    return { allowed: false, url: base, reason: "invalid_gateway_url" };
-  }
-  if (parsed.username || parsed.password) {
-    return { allowed: false, url: base, reason: "url_with_credentials" };
-  }
-  if (!isLoopbackUrl(parsed)) {
-    return { allowed: false, url: base, reason: "gateway_must_be_local" };
-  }
-  return { allowed: true, url: parsed.origin, reason: "loopback_gateway" };
-}
-
 function parseUrl(value: string): URL | null {
   try {
     return new URL(value);
@@ -107,6 +91,10 @@ export function joinUrl(baseUrl: string, path: string): string {
 /** Only consented modes may send bytes to the edge's R2 upload endpoint. */
 export function edgeContentAllowed(mode: PrivacyMode): boolean {
   return mode === "cloud_assisted" || mode === "explicit_consent";
+}
+
+export function privateFlowSupported(isDevServer: boolean): boolean {
+  return isDevServer;
 }
 
 export interface PrivateAnalyzeInput {
@@ -161,23 +149,18 @@ export interface UploadTicket {
 }
 
 export class GatewayClient {
-  constructor(private readonly baseUrl: string) {}
+  constructor(private readonly baseUrl = "/api/private") {}
 
-  /**
-   * Runs a private document locally and returns a validated response. The
-   * gateway is checked at call time so a later edit to the URL input cannot
-   * leak document bytes to a remote host.
-   */
+  /** Uses the same-origin local dev proxy; the browser never receives the gateway token. */
   async analyze(
     input: PrivateAnalyzeInput,
   ): Promise<{ model: string; latency_ms: number; needs_review: boolean; warnings: string[]; structured: Record<string, unknown> | null }> {
-    const trust = checkGatewayTrust(this.baseUrl);
-    if (!trust.allowed) {
-      throw new Error(trust.reason);
+    if (this.baseUrl !== "/api/private") {
+      throw new Error("private_proxy_required");
     }
     let response: Response;
     try {
-      response = await fetch(joinUrl(trust.url, "/v1/analyze"), {
+      response = await fetch(`${this.baseUrl}/analyze`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(buildPrivateAnalyzeRequest(input)),

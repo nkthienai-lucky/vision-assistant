@@ -117,13 +117,27 @@ PY
     fi
   fi
 
+  # The bearer token travels through curl's stdin config, never argv, so it
+  # does not show up in `ps` output.
+  auth_config=""
+  auth_args=()
+  if [ -n "${GATEWAY_AUTH_TOKEN:-}" ]; then
+    if [[ ! "$GATEWAY_AUTH_TOKEN" =~ ^[A-Za-z0-9._~+/-]+=*$ ]]; then
+      printf 'GATEWAY_AUTH_TOKEN contains unsupported characters for safe curl configuration\n' >&2
+      exit 2
+    fi
+    auth_config="header = \"Authorization: Bearer ${GATEWAY_AUTH_TOKEN}\""
+    auth_args=(--config -)
+  fi
+
   request_ok=0
   if curl --silent --show-error --fail-with-body --max-time 300 \
+    "${auth_args[@]}" \
     --request POST \
     --header 'Content-Type: application/json' \
     --data-binary "@$tmp_dir/payload.json" \
     --output "$tmp_dir/response.json" \
-    "${gateway_url}/v1/analyze" 2>"$tmp_dir/curl-error"; then
+    "${gateway_url}/v1/analyze" 2>"$tmp_dir/curl-error" <<<"$auth_config"; then
     request_ok=1
   fi
 

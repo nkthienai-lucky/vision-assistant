@@ -8,7 +8,6 @@ import {
   joinUrl,
   privateUploadAllowed,
   checkEdgeTrust,
-  checkGatewayTrust,
   parseGatewayResult,
 } from "../src/api";
 
@@ -101,25 +100,6 @@ describe("credential host allowlist", () => {
       reason: "protocol_relative_url",
     });
     expect(checkEdgeTrust("/\\evil.example", PAGE_URL).allowed).toBe(false);
-  });
-});
-
-describe("private gateway host allowlist", () => {
-  it("accepts loopback gateway URLs", () => {
-    expect(checkGatewayTrust("http://127.0.0.1:8080").allowed).toBe(true);
-    expect(checkGatewayTrust("http://localhost:8080").allowed).toBe(true);
-    expect(checkGatewayTrust("http://[::1]:8080").allowed).toBe(true);
-  });
-
-  it("rejects a remote gateway URL that would break the local-only promise", () => {
-    expect(checkGatewayTrust("https://gateway.example")).toMatchObject({
-      allowed: false,
-      reason: "gateway_must_be_local",
-    });
-  });
-
-  it("rejects a relative gateway URL instead of guessing an origin", () => {
-    expect(checkGatewayTrust("/gateway").allowed).toBe(false);
   });
 });
 
