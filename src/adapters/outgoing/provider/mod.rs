@@ -4,5 +4,6 @@ pub mod modal;
 pub mod ocr;
 pub mod ollama;
 pub mod openai_compat;
+pub mod remote;
 pub mod selected;
 pub mod structured;

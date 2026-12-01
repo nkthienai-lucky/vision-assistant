@@ -28,6 +28,9 @@ image = (
     .apt_install("curl", "ca-certificates", "build-essential", "pkg-config", "zstd")
     .run_commands(f"curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION={OLLAMA_VERSION} sh")
     .env({"OLLAMA_MODELS": MODELS_DIR})
+    # PDF input: PyMuPDF renders one page to PNG (scripts/render_pdf.py).
+    .pip_install("pymupdf==1.26.4")
+    .add_local_file(REPO / "scripts" / "render_pdf.py", "/opt/render_pdf.py", copy=True)
     # Weights live in the image so a cold container never downloads them.
     .run_commands(
         "ollama serve > /tmp/ollama-build.log 2>&1 & "
@@ -202,6 +205,10 @@ def gateway() -> None:
         # Modal's proxy reaches the container over its network interface; the
         # bearer token (required by the gateway for non-loopback binds) gates it.
         "ALLOW_NON_LOOPBACK_BIND": "1",
+        # Visitors may name their own hosted model; the gateway's SSRF guard
+        # (https only, public addresses only) applies to every such request.
+        "GATEWAY_ALLOW_REMOTE_MODEL": "1",
+        "VISION_ASSISTANT_PDF_RENDER_SCRIPT": "/opt/render_pdf.py",
         "BIND_HOST": "0.0.0.0",
         "PORT": str(GATEWAY_PORT),
         "LOG_LEVEL": "info",

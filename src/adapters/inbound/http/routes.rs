@@ -245,6 +245,24 @@ impl From<PipelineError> for ApiError {
                 body: json!({ "error": "policy_denied" }),
             };
         }
+        // Fixable by the caller, so each gets its own stable code.
+        if matches!(error, PipelineError::RemoteModel(_)) {
+            return Self {
+                status: StatusCode::BAD_REQUEST,
+                body: json!({ "error": "remote_model_rejected" }),
+            };
+        }
+        if matches!(
+            error,
+            PipelineError::Preprocess(
+                crate::application::pipeline::preprocess::PreprocessError::Pdf(_)
+            )
+        ) {
+            return Self {
+                status: StatusCode::BAD_REQUEST,
+                body: json!({ "error": "invalid_pdf" }),
+            };
+        }
         if error.is_bad_request() {
             return Self {
                 status: StatusCode::BAD_REQUEST,
@@ -254,6 +272,7 @@ impl From<PipelineError> for ApiError {
         let status = match &error {
             PipelineError::Ocr(ProviderError::Timeout(_))
             | PipelineError::Provider(ProviderError::Timeout(_)) => StatusCode::GATEWAY_TIMEOUT,
+            PipelineError::Provider(ProviderError::RateLimited(_)) => StatusCode::TOO_MANY_REQUESTS,
             PipelineError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
             _ => StatusCode::BAD_GATEWAY,
         };

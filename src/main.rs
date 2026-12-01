@@ -254,11 +254,11 @@ async fn main() {
     let (kind, vlm) = match api_config {
         Some(api) => (
             ProviderKind::OpenaiCompatible,
-            SelectedVlm::OpenAiCompatible(OpenAiCompatProvider::new(api, client.clone())),
+            SelectedVlm::openai(OpenAiCompatProvider::new(api, client.clone())),
         ),
         None => (
             ProviderKind::Ollama,
-            SelectedVlm::Ollama(OllamaProvider::with_config(
+            SelectedVlm::ollama(OllamaProvider::with_config(
                 config.ollama_base_url.clone(),
                 vlm_model,
                 client.clone(),
@@ -266,9 +266,17 @@ async fn main() {
             )),
         ),
     };
+    // Off by default: lets a caller name the hosted model endpoint per request
+    // (the public demo's "bring your own API"). The SSRF guard still applies.
+    let allow_remote_models = matches!(
+        non_empty_env("GATEWAY_ALLOW_REMOTE_MODEL").as_deref(),
+        Some("1" | "true")
+    );
+    let vlm = vlm.with_remote_models(allow_remote_models);
     let pipeline =
         ExtractionPipeline::new(kind, ocr, vlm, Limits::default(), Arc::new(TracingSink))
-            .with_adaptive(adaptive);
+            .with_adaptive(adaptive)
+            .with_remote_models(allow_remote_models);
     let probe: Arc<dyn GpuProbe> = if config.dev_gpu_preflight_fail_open {
         tracing::warn!("DEV_GPU_PREFLIGHT_FAIL_OPEN is set; VRAM preflight is disabled");
         Arc::new(StaticProbe::new(u64::MAX))

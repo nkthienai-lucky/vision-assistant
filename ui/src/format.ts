@@ -65,7 +65,8 @@ export function reviewBadge(
   return { label: "Chưa đối chiếu OCR", tone: "info" };
 }
 
-const FIELD_LABELS: Record<string, string> = {
+export const FIELD_LABELS: Record<string, string> = {
+  buyer_name: "Người mua",
   supplier_name: "Nhà cung cấp",
   issue_date: "Ngày",
   total_amount: "Tổng tiền",
@@ -77,6 +78,20 @@ const FIELD_LABELS: Record<string, string> = {
   vat_amount: "Tiền thuế",
   document_type: "Loại chứng từ",
 };
+
+/** Fields a warning mentions, so the result table can mark exactly those rows. */
+export function flaggedFields(warnings: string[]): Set<string> {
+  const flagged = new Set<string>();
+  for (const warning of warnings) {
+    for (const key of Object.keys(FIELD_LABELS)) {
+      if (new RegExp(`\\b${key}\\b`).test(warning)) flagged.add(key);
+    }
+    if (/total/i.test(warning) && /mismatch|differs|sum/i.test(warning)) {
+      flagged.add("total_amount");
+    }
+  }
+  return flagged;
+}
 
 /** Gateway warnings name a field only; render them in Vietnamese. */
 export function describeWarning(warning: string): string {
@@ -121,6 +136,18 @@ const ERROR_MESSAGES: Record<string, string> = {
   daily_limit_reached: "Demo đã hết lượt chạy GPU của hôm nay. Quay lại vào ngày mai.",
   demo_unavailable: "Demo GPU chưa được cấu hình trên máy chủ này.",
   unknown_sample: "Ảnh mẫu không hợp lệ.",
+  file_too_large: "Tệp quá lớn. Giới hạn 8 MB mỗi tệp.",
+  unsupported_file: "Chỉ nhận ảnh PNG, JPEG, WEBP hoặc tệp PDF.",
+  unreadable_file: "Không đọc được tệp này. Thử chọn lại.",
+  invalid_pdf: "Không đọc được trang PDF này. Kiểm tra số trang, hoặc tệp có đặt mật khẩu không.",
+  invalid_image: "Không đọc được ảnh. Thử ảnh khác hoặc chụp lại rõ hơn.",
+  invalid_model: "Thông tin model API chưa đúng. Cần địa chỉ https, tên model và (thường) khoá API.",
+  model_unavailable: "Model API này chưa được cấu hình trên demo.",
+  api_daily_limit_reached: "Model API của demo đã hết lượt hôm nay. Dùng model GPU hoặc tự nhập khoá API của bạn.",
+  remote_model_rejected:
+    "Địa chỉ model API bị từ chối. Chỉ nhận địa chỉ https công khai (không phải địa chỉ nội bộ).",
+  remote_auth_failed: "Nhà cung cấp từ chối khoá API. Kiểm tra lại khoá và quyền truy cập model.",
+  remote_rate_limited: "Nhà cung cấp API đang giới hạn tốc độ. Đợi một lát rồi thử lại.",
   request_failed: "Yêu cầu thất bại.",
 };
 

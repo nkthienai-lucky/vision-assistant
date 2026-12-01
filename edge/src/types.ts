@@ -49,5 +49,13 @@ export interface Env {
   DEMO_GATEWAY_URL?: string;
   DEMO_GATEWAY_TOKEN?: string;
   DEMO_DAILY_LIMIT?: string;
+  /** Hosted-API preset ("api" in the model picker); off unless all three are set. */
+  DEMO_API_BASE_URL?: string;
+  DEMO_API_KEY?: string;
+  DEMO_API_MODEL?: string;
+  DEMO_API_LABEL?: string;
+  DEMO_API_JSON_MODE?: string;
+  DEMO_API_MAX_TOKENS_FIELD?: string;
+  DEMO_API_DAILY_LIMIT?: string;
   DEMO_RATE_LIMITER?: RateLimit;
 }

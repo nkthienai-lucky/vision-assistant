@@ -237,7 +237,7 @@ async fn llama_cpp_request_includes_generation_options() {
         temperature: 0.3,
         max_tokens: 16,
         num_ctx: 2048,
-        think: None,
+        ..Default::default()
     };
     provider.analyze(request).await.unwrap();
     let body = server.last_body();

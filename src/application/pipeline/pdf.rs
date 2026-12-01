@@ -94,6 +94,23 @@ pub fn run_helper_command(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<PdfTextLayerResult, PdfError> {
+    let stdout_bytes = run_helper_bytes(command, timeout)?;
+    let parsed: HelperOutput = serde_json::from_slice(&stdout_bytes)
+        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+    if !parsed.confidence_hint.is_finite() || !(0.0..=1.0).contains(&parsed.confidence_hint) {
+        return Err(PdfError::InvalidOutput(
+            "confidence_hint out of range".to_owned(),
+        ));
+    }
+
+    Ok(PdfTextLayerResult {
+        text: parsed.text,
+        confidence_hint: parsed.confidence_hint,
+    })
+}
+
+/// Runs a helper command with bounded output and a deadline; returns stdout.
+pub fn run_helper_bytes(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, PdfError> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -194,21 +211,74 @@ pub fn run_helper_command(
         ));
     }
 
-    let parsed: HelperOutput = serde_json::from_slice(&stdout_bytes)
-        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
-    if !parsed.confidence_hint.is_finite() || !(0.0..=1.0).contains(&parsed.confidence_hint) {
-        return Err(PdfError::InvalidOutput(
-            "confidence_hint out of range".to_owned(),
-        ));
-    }
-
-    Ok(PdfTextLayerResult {
-        text: parsed.text,
-        confidence_hint: parsed.confidence_hint,
-    })
+    Ok(stdout_bytes)
 }
 
 /// Extracts the embedded text layer, never running OCR inside the service process.
 pub fn extract_text_layer(path: &Path) -> Result<PdfTextLayerResult, PdfError> {
     run_helper_command(&mut helper_command(path), HELPER_TIMEOUT)
+}
+
+const RENDER_SCRIPT_ENV: &str = "VISION_ASSISTANT_PDF_RENDER_SCRIPT";
+/// Rendering one page is far quicker than OCR; this bounds a hostile file.
+pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Marker the helper prints when PyMuPDF is not installed (exit code 3).
+const MISSING_RENDERER: &str = "PyMuPDF (import fitz) is required";
+
+#[derive(Debug, Deserialize)]
+struct RenderOutput {
+    pages: u32,
+    png_base64: String,
+}
+
+/// One rendered page and the document's page count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedPage {
+    pub png: Vec<u8>,
+    pub pages: u32,
+}
+
+impl PdfError {
+    /// The renderer is not installed: a deployment fault, not a bad upload.
+    pub fn is_renderer_missing(&self) -> bool {
+        match self {
+            Self::Spawn(_) => true,
+            Self::HelperFailed(message) => message.contains(MISSING_RENDERER),
+            _ => false,
+        }
+    }
+}
+
+/// Renders `page` (1-based) of a PDF to PNG in a bounded helper process.
+pub fn render_page(pdf: &[u8], page: u32) -> Result<RenderedPage, PdfError> {
+    use base64::Engine as _;
+
+    let path = std::env::temp_dir().join(format!("va-{}.pdf", uuid::Uuid::new_v4()));
+    std::fs::write(&path, pdf).map_err(PdfError::Spawn)?;
+    let script = std::env::var_os(RENDER_SCRIPT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts")
+                .join("render_pdf.py")
+        });
+    let mut command = Command::new(PYTHON);
+    command
+        .arg(script)
+        .arg("--pdf")
+        .arg(&path)
+        .arg("--page")
+        .arg(page.to_string());
+    let result = run_helper_bytes(&mut command, RENDER_TIMEOUT);
+    let _ = std::fs::remove_file(&path);
+    let parsed: RenderOutput = serde_json::from_slice(&result?)
+        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(parsed.png_base64)
+        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+    Ok(RenderedPage {
+        png,
+        pages: parsed.pages,
+    })
 }

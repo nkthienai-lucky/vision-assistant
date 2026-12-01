@@ -156,6 +156,8 @@ describe("gateway response validation", () => {
       structured: null,
       verification: "not_verified",
       vlm_passes: 1,
+      provider: null,
+      source_pages: null,
     });
   });
 });

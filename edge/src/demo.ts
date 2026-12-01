@@ -1,9 +1,13 @@
 import type { Env } from "./types";
 
 /**
- * Public, sample-only demo. Visitors pick one of these synthetic documents by
- * id; the Worker reads the bytes from its own static assets, so no visitor
- * content ever reaches the GPU. The gateway token never leaves the Worker.
+ * Public demo. A visitor either picks one of the synthetic samples (read from
+ * the Worker's own static assets) or uploads a file, and chooses which model
+ * reads it: the GPU model that ships with the gateway, a hosted API preset
+ * configured by the owner, or an endpoint and key the visitor brings.
+ *
+ * Secrets: the gateway token and the preset API key live only in Worker
+ * secrets. A visitor's own key is forwarded once and never stored or logged.
  */
 export interface DemoSample {
   id: string;
@@ -22,6 +26,15 @@ export const DEMO_SAMPLES: readonly DemoSample[] = [
 ];
 
 const DEFAULT_DAILY_LIMIT = 300;
+const DEFAULT_API_DAILY_LIMIT = 100;
+/** Largest upload, as decoded bytes (the gateway's own cap is higher). */
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_BODY_CHARS = Math.ceil((MAX_UPLOAD_BYTES * 4) / 3) + 4096;
+const UPLOAD_MIMES = ["image/png", "image/jpeg", "image/webp", "application/pdf"] as const;
+type UploadMime = (typeof UPLOAD_MIMES)[number];
+const SCHEMAS = ["invoice_v1", "receipt_v1"] as const;
+type SchemaId = (typeof SCHEMAS)[number];
+const MAX_PDF_PAGE = 300;
 const STATUS_TIMEOUT_MS = 8_000;
 /** Cold start (container + weights) plus a verify run stays well under this. */
 const ANALYZE_TIMEOUT_MS = 280_000;
@@ -60,6 +73,123 @@ export async function demoStatus(env: Env): Promise<Response> {
   }
 }
 
+export interface DemoModelOption {
+  id: string;
+  kind: "local" | "api";
+  label: string;
+  detail: string;
+}
+
+function apiPresetConfigured(env: Env): boolean {
+  return Boolean(env.DEMO_API_BASE_URL && env.DEMO_API_KEY && env.DEMO_API_MODEL);
+}
+
+/** What the model picker offers. Never includes the preset's URL or key. */
+export function demoModels(env: Env): Response {
+  const models: DemoModelOption[] = [
+    {
+      id: "local",
+      kind: "local",
+      label: "Gemma 4 E4B + GLM-OCR",
+      detail: "Chạy trên GPU của demo (Modal). Không cần khoá API.",
+    },
+  ];
+  if (apiPresetConfigured(env)) {
+    models.push({
+      id: "api",
+      kind: "api",
+      label: env.DEMO_API_LABEL || env.DEMO_API_MODEL || "Model API",
+      detail: "Model API do chủ demo cấu hình. Số lượt mỗi ngày bị giới hạn.",
+    });
+  }
+  return json({ models, custom_allowed: demoConfigured(env) });
+}
+
+interface RemoteModelSpec {
+  base_url: string;
+  model: string;
+  api_key?: string;
+  json_mode?: string;
+  max_tokens_field?: string;
+}
+
+type ModelChoice =
+  | { kind: "local" }
+  | { kind: "api"; remote: RemoteModelSpec }
+  | { kind: "custom"; remote: RemoteModelSpec };
+
+function str(value: unknown, max: number): string | null {
+  return typeof value === "string" && value.trim() !== "" && value.length <= max ? value.trim() : null;
+}
+
+/** Shape check only; the gateway enforces https and refuses internal hosts. */
+function parseModelChoice(input: Json, env: Env): ModelChoice | "invalid" | "unavailable" {
+  const raw = input.model;
+  if (raw === undefined || raw === null) return { kind: "local" };
+  if (typeof raw !== "object" || Array.isArray(raw)) return "invalid";
+  const choice = raw as Json;
+  if (choice.type === "local") return { kind: "local" };
+  if (choice.type === "preset") {
+    if (choice.id === "local") return { kind: "local" };
+    if (choice.id !== "api") return "invalid";
+    if (!apiPresetConfigured(env)) return "unavailable";
+    const remote: RemoteModelSpec = {
+      base_url: env.DEMO_API_BASE_URL!,
+      model: env.DEMO_API_MODEL!,
+      api_key: env.DEMO_API_KEY,
+    };
+    if (env.DEMO_API_JSON_MODE) remote.json_mode = env.DEMO_API_JSON_MODE;
+    if (env.DEMO_API_MAX_TOKENS_FIELD) remote.max_tokens_field = env.DEMO_API_MAX_TOKENS_FIELD;
+    return { kind: "api", remote };
+  }
+  if (choice.type === "custom") {
+    const baseUrl = str(choice.base_url, 300);
+    const model = str(choice.model, 120);
+    const apiKey = choice.api_key === undefined || choice.api_key === "" ? undefined : str(choice.api_key, 400);
+    if (!baseUrl || !model || apiKey === null) return "invalid";
+    const remote: RemoteModelSpec = { base_url: baseUrl, model };
+    if (apiKey) remote.api_key = apiKey;
+    return { kind: "custom", remote };
+  }
+  return "invalid";
+}
+
+interface Source {
+  base64?: string;
+  mime: string;
+  schemaId: SchemaId;
+  sampleId?: string;
+}
+
+/** Decodes only the first bytes: enough to check the format without CPU cost. */
+function sniffMime(base64: string): UploadMime | null {
+  let head: Uint8Array;
+  try {
+    head = Uint8Array.from(atob(base64.slice(0, 24)), (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  const starts = (...bytes: number[]) => bytes.every((byte, index) => head[index] === byte);
+  if (starts(0x89, 0x50, 0x4e, 0x47)) return "image/png";
+  if (starts(0xff, 0xd8, 0xff)) return "image/jpeg";
+  if (starts(0x25, 0x50, 0x44, 0x46, 0x2d)) return "application/pdf";
+  if (starts(0x52, 0x49, 0x46, 0x46) && head[8] === 0x57 && head[9] === 0x45) return "image/webp";
+  return null;
+}
+
+function toBase64(bytes: Uint8Array): string {
+  let text = "";
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    text += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
+  }
+  return btoa(text);
+}
+
+function decodedLength(base64: string): number {
+  const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+  return Math.floor((base64.length * 3) / 4) - padding;
+}
+
 async function readBody(request: Request): Promise<Json | null> {
   try {
     const value: unknown = await request.json();
@@ -69,38 +199,92 @@ async function readBody(request: Request): Promise<Json | null> {
   }
 }
 
-/** Counts every accepted run; returns false once today's budget is spent. */
-async function withinDailyBudget(env: Env): Promise<boolean> {
-  const limit = Number.parseInt(env.DEMO_DAILY_LIMIT ?? "", 10);
-  const cap = Number.isSafeInteger(limit) && limit > 0 ? limit : DEFAULT_DAILY_LIMIT;
-  const day = new Date().toISOString().slice(0, 10);
+/** Counts one accepted run against `key`; false once that day's budget is spent. */
+async function withinBudget(env: Env, key: string, cap: number): Promise<boolean> {
   const row = await env.DB.prepare(
     "INSERT INTO demo_usage (day, count) VALUES (?, 1) " +
       "ON CONFLICT(day) DO UPDATE SET count = count + 1 RETURNING count",
   )
-    .bind(day)
+    .bind(key)
     .first<{ count: number }>();
   return (row?.count ?? cap + 1) <= cap;
 }
 
+function dailyCap(raw: string | undefined, fallback: number): number {
+  const limit = Number.parseInt(raw ?? "", 10);
+  return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
+}
+
 export async function demoAnalyze(request: Request, env: Env): Promise<Response> {
   if (!demoConfigured(env)) return json({ error: "demo_unavailable" }, 503);
+  const declared = Number.parseInt(request.headers.get("content-length") ?? "0", 10);
+  if (declared > MAX_BODY_CHARS) return json({ error: "file_too_large" }, 413);
   const input = await readBody(request);
   if (!input) return json({ error: "invalid_request" }, 400);
-  const sample = DEMO_SAMPLES.find((candidate) => candidate.id === input.sample_id);
-  if (!sample) return json({ error: "unknown_sample" }, 400);
   const verify = input.verify === true;
+
+  const choice = parseModelChoice(input, env);
+  if (choice === "invalid") return json({ error: "invalid_model" }, 400);
+  if (choice === "unavailable") return json({ error: "model_unavailable" }, 400);
+
+  // What to read: a bundled sample or an uploaded file.
+  let source: Source;
+  const upload = input.file;
+  if (upload !== undefined && upload !== null) {
+    if (typeof upload !== "object" || Array.isArray(upload)) return json({ error: "invalid_request" }, 400);
+    const file = upload as Json;
+    const data = typeof file.data === "string" ? file.data.trim() : "";
+    const schema = SCHEMAS.find((candidate) => candidate === input.schema_id);
+    if (data === "" || !schema) return json({ error: "invalid_request" }, 400);
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data.slice(-64)) || data.length % 4 !== 0) {
+      return json({ error: "invalid_request" }, 400);
+    }
+    if (decodedLength(data) > MAX_UPLOAD_BYTES) return json({ error: "file_too_large" }, 413);
+    const mime = sniffMime(data);
+    if (!mime) return json({ error: "unsupported_file" }, 415);
+    source = { base64: data, mime, schemaId: schema };
+  } else {
+    const sample = DEMO_SAMPLES.find((candidate) => candidate.id === input.sample_id);
+    if (!sample) return json({ error: "unknown_sample" }, 400);
+    source = { mime: sample.mime, schemaId: sample.schemaId, sampleId: sample.id };
+  }
+
+  let pdfPage: number | undefined;
+  if (input.pdf_page !== undefined) {
+    const page = input.pdf_page;
+    if (typeof page !== "number" || !Number.isInteger(page) || page < 1 || page > MAX_PDF_PAGE) {
+      return json({ error: "invalid_request" }, 400);
+    }
+    pdfPage = page;
+  }
 
   if (env.DEMO_RATE_LIMITER) {
     const key = request.headers.get("cf-connecting-ip") ?? "unknown";
     const { success } = await env.DEMO_RATE_LIMITER.limit({ key });
     if (!success) return json({ error: "rate_limited", retry_after: 60 }, 429);
   }
-  if (!(await withinDailyBudget(env))) return json({ error: "daily_limit_reached" }, 429);
+  const day = new Date().toISOString().slice(0, 10);
+  if (!(await withinBudget(env, day, dailyCap(env.DEMO_DAILY_LIMIT, DEFAULT_DAILY_LIMIT)))) {
+    return json({ error: "daily_limit_reached" }, 429);
+  }
+  // The preset spends the owner's API credit, so it has its own, smaller cap.
+  if (
+    choice.kind === "api" &&
+    !(await withinBudget(env, `${day}:api`, dailyCap(env.DEMO_API_DAILY_LIMIT, DEFAULT_API_DAILY_LIMIT)))
+  ) {
+    return json({ error: "api_daily_limit_reached" }, 429);
+  }
 
-  const asset = await env.ASSETS!.fetch(new Request(new URL(sample.path, request.url)));
-  if (!asset.ok) return json({ error: "sample_missing" }, 500);
-  const bytes = new Uint8Array(await asset.arrayBuffer());
+  if (source.sampleId) {
+    const sample = DEMO_SAMPLES.find((candidate) => candidate.id === source.sampleId)!;
+    const asset = await env.ASSETS!.fetch(new Request(new URL(sample.path, request.url)));
+    if (!asset.ok) return json({ error: "sample_missing" }, 500);
+    source.base64 = toBase64(new Uint8Array(await asset.arrayBuffer()));
+  }
+
+  const options: Json = {};
+  if (choice.kind !== "local") options.remote = choice.remote;
+  if (pdfPage !== undefined) options.pdf_page = pdfPage;
 
   let upstream: Response;
   try {
@@ -113,16 +297,17 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
       body: JSON.stringify({
         request_id: `demo-${crypto.randomUUID()}`,
         task: "document_extraction",
-        // Synthetic samples only; the GPU is remote, so the run is labelled as
-        // consented remote processing rather than local.
+        // The GPU (and a hosted model, when chosen) is remote, so every run is
+        // labelled as consented remote processing; the UI asks for that consent.
         privacy_mode: "explicit_consent",
-        image: { bytes: Array.from(bytes), mime: sample.mime },
+        image: { bytes: source.base64, mime: source.mime },
         prompt:
-          sample.schemaId === "receipt_v1"
+          source.schemaId === "receipt_v1"
             ? "Extract the receipt fields as JSON."
             : "Extract the invoice fields as JSON.",
-        schema_id: sample.schemaId,
+        schema_id: source.schemaId,
         verify,
+        options,
       }),
       signal: AbortSignal.timeout(ANALYZE_TIMEOUT_MS),
     });
@@ -151,8 +336,10 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
     return json(out, upstream.status === 401 ? 502 : upstream.status);
   }
   return json({
-    sample_id: sample.id,
+    sample_id: source.sampleId ?? null,
     model: body.model,
+    provider: typeof body.provider === "string" ? body.provider : null,
+    source_pages: typeof body.source_pages === "number" ? body.source_pages : null,
     latency_ms: body.latency_ms,
     needs_review: body.needs_review,
     warnings: body.warnings ?? [],

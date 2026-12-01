@@ -47,6 +47,8 @@ pub enum PreprocessError {
         "PDF input is not wired into the image pipeline yet; the text-layer helper exists in pipeline/pdf.rs"
     )]
     PdfNotWired,
+    #[error("PDF could not be rendered: {0}")]
+    Pdf(String),
     #[error("MIME hint does not match the decoded image format")]
     MimeMismatch,
     #[error("failed to decode image: {0}")]

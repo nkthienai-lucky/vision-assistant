@@ -1,72 +1,77 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DemoClient,
   GatewayClient,
   SAMPLE_IMAGES,
   privateFlowSupported,
+  type DemoModelOption,
   type DemoReadiness,
-  type Verification,
 } from "./api";
-import {
-  describeWarning,
-  errorMessage,
-  formatAmount,
-  formatDate,
-  formatSeconds,
-  reviewBadge,
-} from "./format";
+import { Card, Segmented, Spinner, Switch } from "./components/common";
+import { ModelStep, customModelReady, type CustomModel } from "./components/ModelStep";
+import { ResultPanel, type ResultView } from "./components/ResultPanel";
+import { SourceStep, type PickedFile, type SchemaId, type SourceTab } from "./components/SourceStep";
+import { errorMessage } from "./format";
+import { UploadError, prepareUpload } from "./upload";
 
-/** The gateway decodes only these; anything else would fail after upload. */
-const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
+type Mode = "cloud" | "local";
 
-type Tab = "demo" | "private";
-
-interface LocalResult {
-  model: string;
-  latency_ms: number;
-  needs_review: boolean;
-  warnings: string[];
-  structured: Record<string, unknown> | null;
-  verification: Verification;
-  vlm_passes: number;
-}
-
-type SchemaId = "invoice_v1" | "receipt_v1";
-
-/** How often the demo tab re-checks a booting GPU, and for how long. */
+/** How often a booting GPU is re-checked, and for how long. */
 const STATUS_POLL_MS = 5_000;
 const STATUS_POLL_LIMIT = 60;
 
+const LOCAL_MODEL: DemoModelOption = {
+  id: "local",
+  kind: "local",
+  label: "Gemma 4 E4B + GLM-OCR",
+  detail: "Chạy trên GPU của demo (Modal). Không cần khoá API.",
+};
+
+function readinessLabel(state: DemoReadiness | "checking"): { text: string; tone: string } {
+  switch (state) {
+    case "ready":
+      return { text: "GPU sẵn sàng", tone: "ready" };
+    case "booting":
+      return { text: "GPU đang khởi động", tone: "booting" };
+    case "unavailable":
+      return { text: "Chưa cấu hình GPU", tone: "" };
+    default:
+      return { text: "Đang kiểm tra GPU…", tone: "booting" };
+  }
+}
+
 export default function App() {
-  const [tab, setTab] = useState<Tab>("demo");
+  const privateSupported = privateFlowSupported(!import.meta.env.PROD);
+  const [mode, setMode] = useState<Mode>("cloud");
+  const [tab, setTab] = useState<SourceTab>("sample");
   const [sampleId, setSampleId] = useState(SAMPLE_IMAGES[0].id);
-  const [file, setFile] = useState<File | null>(null);
+  const [picked, setPicked] = useState<PickedFile | null>(null);
   const [schemaId, setSchemaId] = useState<SchemaId>("invoice_v1");
+  const [pdfPage, setPdfPage] = useState(1);
+  const [models, setModels] = useState<DemoModelOption[]>([LOCAL_MODEL]);
+  const [customAllowed, setCustomAllowed] = useState(false);
+  const [choice, setChoice] = useState("local");
+  const [custom, setCustom] = useState<CustomModel>({ baseUrl: "", model: "", apiKey: "" });
   // On by default: the OCR safety net lets the first read skip reasoning,
   // which is faster on average and catches misread totals and tax ids.
   const [verify, setVerify] = useState(true);
   const [allowRemoteModel, setAllowRemoteModel] = useState(false);
+  const [consent, setConsent] = useState(false);
   const [readiness, setReadiness] = useState<DemoReadiness | "checking">("checking");
-  const [result, setResult] = useState<LocalResult | null>(null);
+  const [result, setResult] = useState<ResultView | null>(null);
+  const [resultPreview, setResultPreview] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  /** Panels are scoped to the tab that produced them; switching tabs clears them. */
-  function switchTab(next: Tab) {
-    if (next !== tab) {
-      setResult(null);
-      setError(null);
-      setTab(next);
-    }
-  }
+  const [elapsed, setElapsed] = useState(0);
+  const resultRef = useRef<HTMLDivElement>(null);
+  const pickToken = useRef(0);
 
   const demo = useMemo(() => new DemoClient(), []);
   const gateway = useMemo(() => new GatewayClient(), []);
-  const privateSupported = privateFlowSupported(!import.meta.env.PROD);
 
-  // Opening the demo tab wakes the cloud GPU; poll until it answers.
+  // Opening the page wakes the cloud GPU; poll until it answers.
   useEffect(() => {
-    if (tab !== "demo") return;
+    if (mode !== "cloud") return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
@@ -85,76 +90,129 @@ export default function App() {
       }
     };
     void check();
+    void demo.models().then((list) => {
+      if (cancelled) return;
+      setModels(list.models);
+      setCustomAllowed(list.customAllowed);
+    });
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [tab, demo]);
+  }, [mode, demo]);
 
-  async function runDemo() {
-    if (busy) return;
-    setError(null);
-    setResult(null);
-    setBusy(true);
-    try {
-      const response = await demo.analyze(sampleId, verify);
-      setReadiness("ready");
-      setResult({
-        model: response.model,
-        latency_ms: response.latency_ms,
-        needs_review: response.needs_review,
-        warnings: response.warnings ?? [],
-        structured: response.structured ?? null,
-        verification: response.verification,
-        vlm_passes: response.vlm_passes,
-      });
-    } catch (cause) {
-      setError(errorMessage(cause instanceof Error ? cause.message : "demo_failed"));
-    } finally {
-      setBusy(false);
-    }
-  }
+  // Elapsed seconds while a run is in flight.
+  useEffect(() => {
+    if (!busy) return;
+    setElapsed(0);
+    const started = Date.now();
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [busy]);
 
-  async function runPrivate() {
-    if (busy) return;
-    setError(null);
+  // Free the object URL of the previous file.
+  useEffect(() => {
+    const url = picked?.previewUrl;
+    return () => {
+      if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
+    };
+  }, [picked?.previewUrl]);
+
+  const clearOutput = useCallback(() => {
     setResult(null);
+    setError(null);
+  }, []);
+
+  const onFile = useCallback(
+    (file: File) => {
+      const token = ++pickToken.current;
+      clearOutput();
+      const previewUrl =
+        file.type.startsWith("image/") && typeof URL.createObjectURL === "function"
+          ? URL.createObjectURL(file)
+          : null;
+      setPicked({ file, previewUrl, prepared: null });
+      setPdfPage(1);
+      prepareUpload(file).then(
+        (prepared) => {
+          if (token === pickToken.current) setPicked({ file, previewUrl, prepared });
+        },
+        (cause: unknown) => {
+          if (token !== pickToken.current) return;
+          setPicked(null);
+          setError(errorMessage(cause instanceof UploadError ? cause.code : "unreadable_file"));
+        },
+      );
+    },
+    [clearOutput],
+  );
+
+  const onClear = useCallback(() => {
+    pickToken.current += 1;
+    setPicked(null);
+    clearOutput();
+  }, [clearOutput]);
+
+  const usingUpload = tab === "upload";
+  const remoteModel = mode === "cloud" && choice !== "local";
+  const needsConsent = mode === "cloud" && (usingUpload || remoteModel);
+  const sourceReady = usingUpload ? picked?.prepared != null : true;
+  const modelReady = choice !== "custom" || customModelReady(custom);
+  const canRun =
+    !busy &&
+    sourceReady &&
+    modelReady &&
+    (!needsConsent || consent) &&
+    (mode === "local" || readiness !== "unavailable");
+
+  let blocker: string | null = null;
+  if (usingUpload && !picked) blocker = "Chọn một tệp để bắt đầu.";
+  else if (!sourceReady) blocker = "Đang xử lý tệp…";
+  else if (!modelReady) blocker = "Điền địa chỉ https và tên model.";
+  else if (needsConsent && !consent) blocker = "Cần đồng ý gửi tài liệu để chạy.";
+  else if (mode === "cloud" && readiness === "unavailable") blocker = "Demo GPU chưa được cấu hình ở máy chủ này.";
+
+  async function run() {
+    if (!canRun) return;
+    clearOutput();
     setBusy(true);
+    const preview = usingUpload ? (picked?.previewUrl ?? null) : (SAMPLE_IMAGES.find((s) => s.id === sampleId)?.src ?? null);
     try {
-      if (!privateSupported) {
-        throw new Error("Bản build tĩnh không hỗ trợ gateway có xác thực. Chạy UI bằng npm run dev để dùng proxy cục bộ.");
+      let response;
+      if (mode === "cloud") {
+        const source = usingUpload
+          ? { kind: "file" as const, base64: picked!.prepared!.base64, schemaId }
+          : { kind: "sample" as const, id: sampleId };
+        response = await demo.analyze({
+          source,
+          verify,
+          pdfPage: usingUpload && picked?.prepared?.kind === "pdf" ? pdfPage : undefined,
+          model:
+            choice === "custom"
+              ? { type: "custom", baseUrl: custom.baseUrl, model: custom.model, apiKey: custom.apiKey }
+              : { type: "preset", id: choice },
+        });
+        setReadiness("ready");
+      } else {
+        if (!picked?.prepared) throw new Error("unsupported_file");
+        response = await gateway.analyze({
+          bytes: picked.prepared.base64,
+          mime: picked.prepared.mime,
+          pdfPage: picked.prepared.kind === "pdf" ? pdfPage : undefined,
+          prompt:
+            schemaId === "receipt_v1"
+              ? "Extract the receipt fields as JSON."
+              : "Extract the invoice fields as JSON.",
+          schemaId,
+          verify,
+          allowRemoteModel,
+          requestId: crypto.randomUUID(),
+        });
       }
-      if (!file) {
-        throw new Error("Chưa chọn tệp.");
-      }
-      if (!ACCEPTED_IMAGE_TYPES.includes(file.type)) {
-        throw new Error("Chỉ nhận ảnh PNG, JPEG hoặc WEBP.");
-      }
-      if (file.size > 25 * 1024 * 1024) {
-        throw new Error("Ảnh vượt quá giới hạn 25 MiB.");
-      }
-      const buffer = await file.arrayBuffer();
-      const response = await gateway.analyze({
-        bytes: Array.from(new Uint8Array(buffer)),
-        mime: file.type,
-        prompt:
-          schemaId === "receipt_v1"
-            ? "Extract the receipt fields as JSON."
-            : "Extract the invoice fields as JSON.",
-        schemaId,
-        verify,
-        allowRemoteModel,
-        requestId: crypto.randomUUID(),
-      });
-      setResult({
-        model: response.model,
-        latency_ms: response.latency_ms,
-        needs_review: response.needs_review,
-        warnings: response.warnings ?? [],
-        structured: response.structured ?? null,
-        verification: response.verification,
-        vlm_passes: response.vlm_passes,
-      });
+      setResult(response);
+      setResultPreview(preview);
+      // On phones the result sits below the form.
+      requestAnimationFrame(() => resultRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }));
     } catch (cause) {
       setError(errorMessage(cause instanceof Error ? cause.message : "request_failed"));
     } finally {
@@ -162,182 +220,155 @@ export default function App() {
     }
   }
 
-  const badge = result
-    ? reviewBadge(result.needs_review, result.warnings, result.verification)
-    : null;
-  const fields = result?.structured ?? {};
+  const status = readinessLabel(readiness);
+  const waitHint =
+    mode === "cloud" && readiness !== "ready" && elapsed > 8
+      ? "GPU vừa thức dậy nên lần đầu lâu hơn: có thể 20–60 giây, hiếm khi tới 2–3 phút."
+      : verify
+        ? "Đọc nhanh rồi đối chiếu OCR: thường 5–15 giây."
+        : "Thường mất 5–10 giây.";
+
+  const localMode = mode === "local";
 
   return (
-    <main className="app">
-      <header>
-        <h1>Vision Assistant</h1>
-        <p className="muted">
-          Trích xuất hoá đơn bằng VLM, có kiểm chứng schema và cờ cần kiểm tra.
-        </p>
+    <div className="shell">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round">
+              <path d="M6 7h12M6 12h12M6 17h7" />
+            </svg>
+          </span>
+          <div>
+            <h1>Vision Assistant</h1>
+            <p>Đọc hoá đơn và biên lai bằng mô hình thị giác</p>
+          </div>
+        </div>
+        {mode === "cloud" ? (
+          <span className="pill" role="status" aria-live="polite">
+            <span className={`dot ${status.tone}`} aria-hidden="true" />
+            {status.text}
+          </span>
+        ) : null}
       </header>
 
-
-      <nav className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "demo"} onClick={() => switchTab("demo")}>
-          Demo mẫu
-        </button>
-        <button role="tab" aria-selected={tab === "private"} onClick={() => switchTab("private")}>
-          Tài liệu riêng tư
-        </button>
-      </nav>
-
-      {tab === "demo" ? (
-        <section className="panel">
-          <p className="badge" role="note">
-            Demo mẫu — chỉ chạy trên ảnh tổng hợp có sẵn, không nhận ảnh của bạn. Ảnh được xử lý
-            trên GPU cloud (Modal) bằng cùng gateway và model với bản local.
-          </p>
-          <p className={`badge ${readiness === "ready" ? "badge-info" : ""}`} role="status">
-            {readiness === "checking" && "Đang kiểm tra GPU…"}
-            {readiness === "booting" &&
-              "GPU đang khởi động (lần đầu sau khi nghỉ mất khoảng 1–2 phút). Bạn vẫn có thể bấm chạy; yêu cầu sẽ chờ GPU."}
-            {readiness === "ready" && "GPU sẵn sàng."}
-            {readiness === "unavailable" && "Demo GPU chưa được cấu hình ở máy chủ này."}
-          </p>
-          <label>
-            Ảnh mẫu
-            <select value={sampleId} onChange={(event) => setSampleId(event.target.value)}>
-              {SAMPLE_IMAGES.map((sample) => (
-                <option key={sample.id} value={sample.id}>
-                  {sample.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <img
-            className="sample-preview"
-            src={SAMPLE_IMAGES.find((sample) => sample.id === sampleId)?.src}
-            alt="Ảnh mẫu đã chọn"
-          />
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={verify}
-              onChange={(event) => setVerify(event.target.checked)}
-            />
-            Đối chiếu OCR (khuyên dùng: đọc nhanh rồi kiểm tra tổng tiền, MST, ngày với văn bản OCR;
-            chỉ đọc lại kỹ khi phát hiện sai lệch)
-          </label>
-          <button disabled={busy || readiness === "unavailable"} onClick={runDemo}>
-            Chạy trích xuất
-          </button>
-          {busy ? (
-            <p className="badge badge-info" role="status" aria-live="polite">
-              Đang phân tích… thường 10–30 giây; nếu GPU vừa khởi động có thể tới 2–3 phút.
-            </p>
-          ) : null}
-        </section>
-      ) : (
-        <section className="panel">
-          <p className={`badge ${allowRemoteModel ? "" : "badge-info"}`} role="note">
-            {allowRemoteModel
-              ? "Đã cho phép gửi ảnh tới model API bên ngoài nếu gateway được cấu hình như vậy."
-              : "Tài liệu riêng tư — ảnh chỉ được xử lý trên máy này, không gửi lên cloud."}{" "}
-            Gateway: 127.0.0.1:8080 (đổi bằng biến GATEWAY_PROXY_TARGET khi chạy npm run dev).
-          </p>
-          <label>
-            Loại chứng từ
-            <select
-              value={schemaId}
-              onChange={(event) => setSchemaId(event.target.value as SchemaId)}
-            >
-              <option value="invoice_v1">Hoá đơn GTGT</option>
-              <option value="receipt_v1">Biên lai / phiếu thanh toán</option>
-            </select>
-          </label>
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={verify}
-              onChange={(event) => setVerify(event.target.checked)}
-            />
-            Đối chiếu OCR (khuyên dùng: đọc nhanh rồi kiểm tra tổng tiền, MST, ngày với văn bản OCR;
-            chỉ đọc lại kỹ khi phát hiện sai lệch)
-          </label>
-          <label className="checkbox">
-            <input
-              type="checkbox"
-              checked={allowRemoteModel}
-              onChange={(event) => setAllowRemoteModel(event.target.checked)}
-            />
-            Cho phép gửi ảnh tới model API bên ngoài (chỉ cần khi gateway chạy VLM_PROVIDER=openai
-            với một nhà cung cấp cloud)
-          </label>
-          <label>
-            Tệp ảnh (PNG, JPEG, WEBP)
-            <input
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-            />
-          </label>
-          <button disabled={busy} onClick={runPrivate}>
-            Phân tích local
-          </button>
-          {busy ? (
-            <p className="badge badge-info" role="status" aria-live="polite">
-              Đang phân tích… thường 5–10 giây; tới khoảng 25 giây nếu phải đọc lại kỹ, và lâu
-              hơn ở lần đầu khi model còn đang nạp.
-            </p>
-          ) : null}
-          {!privateSupported ? (
-            <p className="error" role="status">
-              Bản build tĩnh không hỗ trợ gateway có xác thực. Chạy UI bằng <code>npm run dev</code> để dùng proxy cục bộ.
-            </p>
-          ) : null}
-          <p className="muted">
-            Ảnh được gửi qua proxy local tới gateway trên máy bạn. PDF chưa được nối vào pipeline này.
-          </p>
-        </section>
-      )}
-
-      {error ? <p className="error" role="alert">{error}</p> : null}
-
-      {result && badge ? (
-        <section className="panel result">
-          <h2>{tab === "private" ? "Kết quả local" : "Kết quả demo"}</h2>
-          <p className={`badge ${badge.tone === "warn" ? "" : "badge-info"}`} role="status">
-            {badge.label}
-          </p>
-          {result.warnings.length > 0 ? (
-            <ul className="warnings">
-              {result.warnings.map((warning) => (
-                <li key={warning}>{describeWarning(warning)}</li>
-              ))}
-            </ul>
-          ) : null}
-          <dl>
-            <dt>Model</dt>
-            <dd>{result.model}</dd>
-            <dt>Thời gian xử lý</dt>
-            <dd>
-              {formatSeconds(result.latency_ms)}
-              {result.vlm_passes > 1 ? " (đã đọc lại kỹ do phát hiện sai lệch)" : ""}
-            </dd>
-            <dt>Nhà cung cấp</dt>
-            <dd>{String(fields.supplier_name ?? "—")}</dd>
-            <dt>Mã số thuế</dt>
-            <dd>{String(fields.tax_id ?? "—")}</dd>
-            <dt>Số hoá đơn</dt>
-            <dd>{String(fields.invoice_no ?? "—")}</dd>
-            <dt>Ngày</dt>
-            <dd>{formatDate(fields.issue_date as string | null)}</dd>
-            <dt>Tổng tiền</dt>
-            <dd>
-              {formatAmount(
-                fields.total_amount as number | null,
-                fields.currency as string | null,
-              )}
-            </dd>
-          </dl>
-        </section>
+      {privateSupported ? (
+        <Segmented
+          label="Nơi xử lý"
+          value={mode}
+          onChange={(next) => {
+            setMode(next);
+            clearOutput();
+          }}
+          options={[
+            { value: "cloud", label: "Demo cloud" },
+            { value: "local", label: "Gateway trên máy bạn" },
+          ]}
+        />
       ) : null}
 
-    </main>
+      <section className="hero">
+        <h2>Từ ảnh chụp đến dữ liệu có cấu trúc</h2>
+        <p>
+          Tải hoá đơn, biên lai (ảnh hoặc PDF), chọn model chạy trên GPU hoặc qua API, và nhận các trường đã chuẩn hoá,
+          kiểm tra schema, đối chiếu OCR, kèm cờ cần kiểm tra.
+        </p>
+      </section>
+
+      <div className="layout">
+        <div className="col">
+          <SourceStep
+            tab={localMode ? "upload" : tab}
+            onTab={(next) => {
+              setTab(next);
+              clearOutput();
+            }}
+            sampleId={sampleId}
+            onSample={(id) => {
+              setSampleId(id);
+              clearOutput();
+            }}
+            picked={picked}
+            onFile={onFile}
+            onClear={onClear}
+            schemaId={schemaId}
+            onSchema={setSchemaId}
+            pdfPage={pdfPage}
+            onPdfPage={setPdfPage}
+            disabled={busy}
+            localOnly={localMode}
+          />
+
+          {localMode ? (
+            <Card step={2} title="Gateway trên máy bạn">
+              <p className="notice">
+                Ảnh đi qua proxy dev tới gateway ở 127.0.0.1:8080 (đổi bằng GATEWAY_PROXY_TARGET). Không gửi lên cloud
+                nếu bạn không bật bên dưới.
+              </p>
+              <Switch
+                checked={verify}
+                onChange={setVerify}
+                title="Đối chiếu OCR"
+                description="Đọc nhanh, rồi kiểm tra tổng tiền, MST, ngày với văn bản OCR. Chỉ đọc lại kỹ khi phát hiện sai lệch."
+              />
+              <Switch
+                checked={allowRemoteModel}
+                onChange={setAllowRemoteModel}
+                title="Cho phép gửi ảnh tới model API ngoài"
+                description="Chỉ cần khi gateway chạy VLM_PROVIDER=openai với một nhà cung cấp cloud."
+              />
+            </Card>
+          ) : (
+            <ModelStep
+              models={models}
+              customAllowed={customAllowed}
+              choice={choice}
+              onChoice={(next) => {
+                setChoice(next);
+                clearOutput();
+              }}
+              custom={custom}
+              onCustom={setCustom}
+              verify={verify}
+              onVerify={setVerify}
+              disabled={busy}
+            />
+          )}
+
+          <div className="card">
+            {needsConsent ? (
+              <label className="consent">
+                <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
+                <span>
+                  Tôi đồng ý gửi tài liệu này tới máy chủ demo (GPU Modal)
+                  {remoteModel ? " và tới nhà cung cấp model API đã chọn" : ""}. Tệp chỉ dùng để xử lý yêu cầu này và
+                  không được lưu. Chỉ tải lên tài liệu mà bạn có quyền chia sẻ.
+                </span>
+              </label>
+            ) : null}
+            <button type="button" className="btn primary large" disabled={!canRun} onClick={run}>
+              {busy ? <Spinner /> : null}
+              {localMode ? "Phân tích local" : "Trích xuất"}
+            </button>
+            {blocker && !busy ? <p className="hint" role="note">{blocker}</p> : null}
+          </div>
+        </div>
+
+        <div className="col result-col" ref={resultRef}>
+          <ResultPanel
+            result={result}
+            previewUrl={resultPreview}
+            error={error}
+            busy={busy}
+            elapsed={elapsed}
+            waitHint={waitHint}
+          />
+        </div>
+      </div>
+
+      <p className="footer">
+        Kết quả do mô hình sinh ra và có thể sai. Luôn kiểm tra các trường bị gắn cờ trước khi dùng cho kế toán.
+      </p>
+    </div>
   );
 }

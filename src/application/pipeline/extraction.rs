@@ -8,6 +8,7 @@ use std::sync::Arc;
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::application::pipeline::pdf;
 use crate::application::pipeline::preprocess::{
     Limits, PreprocessError, downscale_long_edge, validate_and_decode,
 };
@@ -45,6 +46,8 @@ pub enum PipelineError {
     Provider(ProviderError),
     #[error("validation failed: {0}")]
     Validation(#[from] ValidationError),
+    #[error("model endpoint rejected: {0}")]
+    RemoteModel(#[from] crate::adapters::outgoing::provider::remote::RemoteRejected),
     #[error("internal pipeline error: {0}")]
     Internal(String),
 }
@@ -54,12 +57,15 @@ impl PipelineError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Policy(_) => "policy_denied",
+            Self::RemoteModel(_) => "remote_model_rejected",
             Self::Preprocess(_) => "invalid_image",
             Self::Validation(_) => "validation_failed",
             Self::Ocr(ProviderError::Timeout(_)) => "ocr_timeout",
             Self::Ocr(_) => "ocr_failed",
             Self::Provider(ProviderError::Timeout(_)) => "vlm_timeout",
             Self::Provider(ProviderError::Truncated(_)) => "output_truncated",
+            Self::Provider(ProviderError::Auth(_)) => "remote_auth_failed",
+            Self::Provider(ProviderError::RateLimited(_)) => "remote_rate_limited",
             Self::Provider(ProviderError::InvalidResponse(_)) => "invalid_model_output",
             Self::Provider(_) => "vlm_failed",
             Self::Internal(_) => "internal_error",
@@ -70,7 +76,7 @@ impl PipelineError {
     pub const fn is_bad_request(&self) -> bool {
         matches!(
             self,
-            Self::Policy(_) | Self::Preprocess(_) | Self::Validation(_)
+            Self::Policy(_) | Self::Preprocess(_) | Self::Validation(_) | Self::RemoteModel(_)
         )
     }
 }
@@ -82,6 +88,7 @@ pub struct ExtractionPipeline<O, V> {
     limits: Limits,
     trace: Arc<dyn TraceSink>,
     adaptive: bool,
+    allow_remote_models: bool,
 }
 
 /// Outcome of validating (and optionally corroborating) one VLM answer.
@@ -106,7 +113,16 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             limits,
             trace,
             adaptive: true,
+            allow_remote_models: false,
         }
+    }
+
+    /// Accept a per-request hosted model (`options.remote`). Off by default:
+    /// it makes the gateway dial a caller-chosen host.
+    #[must_use]
+    pub fn with_remote_models(mut self, allow: bool) -> Self {
+        self.allow_remote_models = allow;
+        self
     }
 
     /// Adaptive verify mode (default on): with `verify=true` the first VLM
@@ -183,10 +199,50 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
         Ok(assessment)
     }
 
+    /// Image bytes for the VLM. A PDF is rendered to one PNG page first.
+    async fn rasterize(
+        &self,
+        request: &AnalyzeRequest,
+    ) -> Result<(Vec<u8>, String, Option<u32>), PipelineError> {
+        let image = &request.image;
+        let is_pdf =
+            image.bytes.starts_with(b"%PDF-") || image.mime.eq_ignore_ascii_case("application/pdf");
+        if !is_pdf {
+            return Ok((image.bytes.clone(), image.mime.clone(), None));
+        }
+        if image.bytes.len() > self.limits.max_bytes {
+            return Err(PipelineError::Preprocess(PreprocessError::ByteCap));
+        }
+        self.trace.record("pdf_render");
+        let pdf = image.bytes.clone();
+        let page = request.options.pdf_page.unwrap_or(1).max(1);
+        let rendered = tokio::task::spawn_blocking(move || pdf::render_page(&pdf, page))
+            .await
+            .map_err(|error| PipelineError::Internal(error.to_string()))?
+            .map_err(|error| {
+                if error.is_renderer_missing() {
+                    PipelineError::Internal(format!("PDF renderer unavailable: {error}"))
+                } else {
+                    PipelineError::Preprocess(PreprocessError::Pdf(error.to_string()))
+                }
+            })?;
+        Ok((rendered.png, "image/png".to_owned(), Some(rendered.pages)))
+    }
+
     pub async fn run(&self, request: AnalyzeRequest) -> Result<AnalyzeResponse, PipelineError> {
         // An enum value is a deployment label, not a network fact: the endpoint
         // decides whether content would leave the machine.
-        let remote_provider = is_remote(&self.provider) || !self.vlm.endpoint_is_local();
+        if let Some(remote) = &request.options.remote {
+            if !self.allow_remote_models {
+                return Err(PipelineError::Policy(
+                    "per-request model endpoints are disabled on this gateway".to_owned(),
+                ));
+            }
+            crate::adapters::outgoing::provider::remote::validate_remote(remote)?;
+        }
+        let per_request_remote = request.options.remote.is_some();
+        let remote_provider =
+            per_request_remote || is_remote(&self.provider) || !self.vlm.endpoint_is_local();
         let remote_ocr = !self.ocr.endpoint_is_local();
         if (remote_provider || remote_ocr)
             && !PolicyGate::new().cloud_content_allowed(request.privacy_mode.clone())
@@ -202,7 +258,8 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             )));
         }
         self.trace.record("preprocess");
-        let image = validate_and_decode(&request.image.bytes, &request.image.mime, &self.limits)?;
+        let (bytes, mime, source_pages) = self.rasterize(&request).await?;
+        let image = validate_and_decode(&bytes, &mime, &self.limits)?;
 
         // The VLM reads the preprocessed image directly (upright, bounded
         // size). Measured on the smoke set, gemma4 alone is more accurate and
@@ -212,7 +269,9 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             && request.schema_id.is_some();
         // Adaptive: with OCR as the safety net, the first read skips the
         // reasoning pass (~60% of decode time); only flagged answers pay for it.
-        let fast_first = verifying && self.adaptive;
+        // A caller-chosen endpoint has no reasoning knob we know of, so a
+        // re-read would only repeat the first answer.
+        let fast_first = verifying && self.adaptive && !per_request_remote;
         self.trace.record("vlm");
         let mut fast_failure = None;
         let mut output = match self
@@ -292,7 +351,11 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
 
         Ok(AnalyzeResponse {
             request_id: request.request_id,
-            provider: self.provider.clone(),
+            provider: if per_request_remote {
+                ProviderKind::OpenaiCompatible
+            } else {
+                self.provider.clone()
+            },
             model: output.model_id,
             schema_version: request
                 .schema_id
@@ -307,6 +370,7 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
             needs_review,
             verification,
             vlm_passes,
+            source_pages,
         })
     }
 }

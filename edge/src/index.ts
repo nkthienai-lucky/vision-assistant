@@ -2,7 +2,7 @@ import type { Env, JobMessage, JobRow } from "./types";
 import { getJob, insertJob } from "./jobs";
 import { canUpload, createJob, type PrivacyMode } from "./policy";
 import { createUploadKey, presignPut } from "./storage";
-import { demoAnalyze, demoConfigured, demoStatus } from "./demo";
+import { demoAnalyze, demoConfigured, demoModels, demoStatus } from "./demo";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -182,8 +182,9 @@ const worker = {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers });
     const url = new URL(request.url);
     if (url.pathname === "/v1/health" && request.method === "GET") return json({ status: "ok" }, 200, headers);
-    // Public, sample-only demo: no visitor content, rate limited, token stays server-side.
+    // Public demo: samples or uploads, rate limited, secrets stay server-side.
     if (url.pathname === "/v1/demo/status" && request.method === "GET") return demoStatus(env);
+    if (url.pathname === "/v1/demo/models" && request.method === "GET") return demoModels(env);
     if (url.pathname === "/v1/demo/analyze" && request.method === "POST") return demoAnalyze(request, env);
     if (!authorized(request, env)) return json({ error: "unauthorized" }, 401, headers);
 

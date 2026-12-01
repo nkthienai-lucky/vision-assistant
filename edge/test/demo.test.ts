@@ -1,6 +1,6 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEMO_SAMPLES, demoAnalyze, demoStatus } from "../src/demo";
+import { DEMO_SAMPLES, demoAnalyze, demoModels, demoStatus } from "../src/demo";
 import type { Env } from "../src/types";
 
 const SAMPLE_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -78,7 +78,8 @@ describe("public demo", () => {
       privacy_mode: "explicit_consent",
       schema_id: "receipt_v1",
       verify: true,
-      image: { bytes: Array.from(SAMPLE_BYTES), mime: "image/png" },
+      image: { bytes: btoa(String.fromCharCode(...SAMPLE_BYTES)), mime: "image/png" },
+      options: {},
     });
   });
 
@@ -152,5 +153,133 @@ describe("public demo", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new DOMException("t", "TimeoutError"));
     const booting = await demoStatus(demoEnv());
     expect(await booting.json()).toEqual({ ready: false, configured: true });
+  });
+
+  it("accepts an uploaded PNG and forwards it without touching the sample assets", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify(GATEWAY_OK), { status: 200 }));
+    const png = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13));
+
+    const response = await demoAnalyze(
+      post({ file: { data: png, name: "x.png" }, schema_id: "receipt_v1", verify: true }),
+      demoEnv(),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ sample_id: null });
+    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(sent.image).toEqual({ bytes: png, mime: "image/png" });
+    expect(sent.schema_id).toBe("receipt_v1");
+  });
+
+  it("detects the real format instead of trusting the client", async () => {
+    vi.spyOn(globalThis, "fetch");
+    const text = btoa("hello world, not an image at all");
+    const response = await demoAnalyze(post({ file: { data: text }, schema_id: "invoice_v1" }), demoEnv());
+    expect(response.status).toBe(415);
+    expect(await response.json()).toEqual({ error: "unsupported_file" });
+  });
+
+  it("accepts a PDF with a page number and rejects a bad page", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify({ ...GATEWAY_OK, source_pages: 3 }), { status: 200 }));
+    const pdf = btoa("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+    const ok = await demoAnalyze(post({ file: { data: pdf }, schema_id: "invoice_v1", pdf_page: 2 }), demoEnv());
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ source_pages: 3 });
+    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(sent.image.mime).toBe("application/pdf");
+    expect(sent.options.pdf_page).toBe(2);
+
+    const bad = await demoAnalyze(post({ file: { data: pdf }, schema_id: "invoice_v1", pdf_page: 0 }), demoEnv());
+    expect(bad.status).toBe(400);
+  });
+
+  it("rejects files over the size limit before any work", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const huge = "iVBORw0KGgo" + "A".repeat(12 * 1024 * 1024);
+    const response = await demoAnalyze(
+      post({ file: { data: huge.slice(0, huge.length - (huge.length % 4)) }, schema_id: "invoice_v1" }),
+      demoEnv(),
+    );
+    expect(response.status).toBe(413);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("lists the local model and only offers the API preset when configured", async () => {
+    const without = (await demoModels(demoEnv()).json()) as { models: { id: string }[] };
+    expect(without.models.map((model) => model.id)).toEqual(["local"]);
+
+    const withApi = demoEnv({
+      DEMO_API_BASE_URL: "https://api.example.com/v1",
+      DEMO_API_KEY: "preset-secret",
+      DEMO_API_MODEL: "gpt-x",
+      DEMO_API_LABEL: "GPT X",
+    });
+    const text = await demoModels(withApi).text();
+    expect(JSON.parse(text).models.map((model: { id: string }) => model.id)).toEqual(["local", "api"]);
+    expect(text).not.toContain("preset-secret");
+    expect(text).not.toContain("api.example.com");
+  });
+
+  it("runs the API preset with the owner's key and its own daily cap", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify(GATEWAY_OK), { status: 200 }));
+    const configured = demoEnv({
+      DEMO_API_BASE_URL: "https://api.example.com/v1",
+      DEMO_API_KEY: "preset-secret",
+      DEMO_API_MODEL: "gpt-x",
+      DEMO_API_DAILY_LIMIT: "1",
+    });
+    const body = { sample_id: "receipt-05", model: { type: "preset", id: "api" } };
+
+    const first = await demoAnalyze(post(body), configured);
+    expect(first.status).toBe(200);
+    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(sent.options.remote).toEqual({
+      base_url: "https://api.example.com/v1",
+      model: "gpt-x",
+      api_key: "preset-secret",
+    });
+    expect(JSON.stringify(await first.json())).not.toContain("preset-secret");
+
+    const second = await demoAnalyze(post(body), configured);
+    expect(second.status).toBe(429);
+    expect(await second.json()).toEqual({ error: "api_daily_limit_reached" });
+  });
+
+  it("forwards a visitor's own endpoint and key without echoing them back", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify(GATEWAY_OK), { status: 200 }));
+    const response = await demoAnalyze(
+      post({
+        sample_id: "receipt-05",
+        model: { type: "custom", base_url: "https://api.openai.com/v1", model: "gpt-4o", api_key: "sk-mine" },
+      }),
+      demoEnv(),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain("sk-mine");
+    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    expect(sent.options.remote.api_key).toBe("sk-mine");
+  });
+
+  it("rejects a malformed model choice and an unconfigured preset", async () => {
+    vi.spyOn(globalThis, "fetch");
+    const bad = await demoAnalyze(
+      post({ sample_id: "receipt-05", model: { type: "custom", base_url: "", model: "x" } }),
+      demoEnv(),
+    );
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: "invalid_model" });
+    const missing = await demoAnalyze(
+      post({ sample_id: "receipt-05", model: { type: "preset", id: "api" } }),
+      demoEnv(),
+    );
+    expect(await missing.json()).toEqual({ error: "model_unavailable" });
   });
 });

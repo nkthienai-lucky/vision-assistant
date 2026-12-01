@@ -100,8 +100,11 @@ export function privateFlowSupported(isDevServer: boolean): boolean {
 }
 
 export interface PrivateAnalyzeInput {
-  bytes: number[];
+  /** Raw bytes, or the same bytes as base64 (4x smaller on the wire). */
+  bytes: number[] | string;
   mime: string;
+  /** PDF only: 1-based page to read. */
+  pdfPage?: number;
   prompt: string;
   schemaId?: string;
   requestId: string;
@@ -126,6 +129,9 @@ export interface GatewayResult {
   verification: Verification;
   /** 2 when a flagged fast answer was re-read with reasoning. */
   vlm_passes: number;
+  provider: string | null;
+  /** Page count of a PDF input. */
+  source_pages: number | null;
 }
 
 /**
@@ -142,6 +148,7 @@ export function buildPrivateAnalyzeRequest(input: PrivateAnalyzeInput): Record<s
     prompt: input.prompt,
     schema_id: input.schemaId,
     verify: input.verify ?? false,
+    ...(input.pdfPage ? { options: { pdf_page: input.pdfPage } } : {}),
   };
 }
 
@@ -212,6 +219,34 @@ export class GatewayClient {
 
 export type DemoReadiness = "ready" | "booting" | "unavailable";
 
+export interface DemoModelOption {
+  id: string;
+  kind: "local" | "api";
+  label: string;
+  detail: string;
+}
+
+export interface DemoModels {
+  models: DemoModelOption[];
+  customAllowed: boolean;
+}
+
+/** Which model reads the document. A custom key is sent once and never stored. */
+export type ModelChoice =
+  | { type: "preset"; id: string }
+  | { type: "custom"; baseUrl: string; model: string; apiKey: string };
+
+export type DemoSource =
+  | { kind: "sample"; id: string }
+  | { kind: "file"; base64: string; schemaId: string };
+
+export interface DemoAnalyzeInput {
+  source: DemoSource;
+  verify: boolean;
+  model: ModelChoice;
+  pdfPage?: number;
+}
+
 /** Same-origin public demo on the Worker; it holds no credentials at all. */
 export class DemoClient {
   async status(): Promise<DemoReadiness> {
@@ -223,14 +258,54 @@ export class DemoClient {
     return body.ready === true ? "ready" : "booting";
   }
 
-  async analyze(sampleId: string, verify: boolean): Promise<GatewayResult> {
-    if (!isSampleImageId(sampleId)) throw new Error("unknown_sample");
+  async models(): Promise<DemoModels> {
+    const fallback: DemoModels = {
+      models: [{ id: "local", kind: "local", label: "Gemma 4 E4B + GLM-OCR", detail: "Chạy trên GPU của demo." }],
+      customAllowed: false,
+    };
+    try {
+      const response = await fetch("/v1/demo/models", { cache: "no-store" });
+      const payload = (await response.json().catch(() => null)) as {
+        models?: DemoModelOption[];
+        custom_allowed?: boolean;
+      } | null;
+      if (!response.ok || !payload || !Array.isArray(payload.models) || payload.models.length === 0) {
+        return fallback;
+      }
+      return { models: payload.models, customAllowed: payload.custom_allowed === true };
+    } catch {
+      return fallback;
+    }
+  }
+
+  async analyze(input: DemoAnalyzeInput): Promise<GatewayResult> {
+    if (input.source.kind === "sample" && !isSampleImageId(input.source.id)) {
+      throw new Error("unknown_sample");
+    }
+    const body: Record<string, unknown> = { verify: input.verify };
+    if (input.source.kind === "sample") {
+      body.sample_id = input.source.id;
+    } else {
+      // The format is sniffed server-side; the client never states it.
+      body.file = { data: input.source.base64 };
+      body.schema_id = input.source.schemaId;
+    }
+    if (input.pdfPage) body.pdf_page = input.pdfPage;
+    body.model =
+      input.model.type === "preset"
+        ? { type: "preset", id: input.model.id }
+        : {
+            type: "custom",
+            base_url: input.model.baseUrl.trim(),
+            model: input.model.model.trim(),
+            api_key: input.model.apiKey.trim(),
+          };
     let response: Response;
     try {
       response = await fetch("/v1/demo/analyze", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sample_id: sampleId, verify }),
+        body: JSON.stringify(body),
       });
     } catch {
       throw new Error("gateway_unreachable");
@@ -357,5 +432,7 @@ export function parseGatewayResult(
     // Older gateways omit the field; never assume a check that is not stated.
     verification: body.verification === "ocr_corroborated" ? "ocr_corroborated" : "not_verified",
     vlm_passes: body.vlm_passes === 2 ? 2 : 1,
+    provider: typeof body.provider === "string" ? body.provider : null,
+    source_pages: typeof body.source_pages === "number" ? body.source_pages : null,
   };
 }

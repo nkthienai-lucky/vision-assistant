@@ -31,6 +31,34 @@ pub enum ProviderKind {
     OpenaiCompatible,
 }
 
+/// A hosted OpenAI-compatible model chosen for one request (a preset or a
+/// key the caller brought). The key only ever travels inward: it is never
+/// serialized back out, and `Debug` redacts it.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+pub struct RemoteModel {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// `json_schema`, `json_schema_strict`, `json_object` or `off`; unset
+    /// tries `json_schema` and falls back when the host rejects it.
+    #[serde(default)]
+    pub json_mode: Option<String>,
+    /// `max_tokens` or `max_completion_tokens`; unset tries both.
+    #[serde(default)]
+    pub max_tokens_field: Option<String>,
+}
+
+impl std::fmt::Debug for RemoteModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteModel")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GenerationOptions {
@@ -41,6 +69,13 @@ pub struct GenerationOptions {
     /// not part of the public request contract.
     #[serde(skip)]
     pub think: Option<bool>,
+    /// Run this request on a hosted model instead of the gateway's own VLM.
+    /// Needs `GATEWAY_ALLOW_REMOTE_MODEL`; never serialized back out.
+    #[serde(skip_serializing)]
+    pub remote: Option<RemoteModel>,
+    /// PDF input: 1-based page to render (default 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pdf_page: Option<u32>,
 }
 
 impl Default for GenerationOptions {
@@ -51,14 +86,39 @@ impl Default for GenerationOptions {
             max_tokens: 5120,
             num_ctx: 8192,
             think: None,
+            remote: None,
+            pdf_page: None,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImageInput {
+    /// A JSON number array (the original contract) or a base64 string, which
+    /// is ~4x smaller on the wire and far cheaper for edge runtimes to build.
+    #[serde(deserialize_with = "bytes_from_array_or_base64")]
     pub bytes: Vec<u8>,
     pub mime: String,
+}
+
+fn bytes_from_array_or_base64<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use base64::Engine as _;
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Array(Vec<u8>),
+        Base64(String),
+    }
+    match Wire::deserialize(deserializer)? {
+        Wire::Array(bytes) => Ok(bytes),
+        Wire::Base64(text) => base64::engine::general_purpose::STANDARD
+            .decode(text.trim())
+            .map_err(|_| serde::de::Error::custom("image bytes are not valid base64")),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +174,9 @@ pub struct AnalyzeResponse {
     /// reasoning (adaptive verify mode).
     #[serde(default = "one_pass")]
     pub vlm_passes: u8,
+    /// Page count of a PDF input (the rendered page is `options.pdf_page`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_pages: Option<u32>,
 }
 
 const fn one_pass() -> u8 {
@@ -203,6 +266,24 @@ mod tests {
 
         let encoded = serde_json::to_value(&response).unwrap();
         assert_eq!(encoded, json);
+    }
+
+    #[test]
+    fn image_bytes_accept_an_array_or_base64() {
+        let from_array: ImageInput =
+            serde_json::from_value(serde_json::json!({"bytes": [104, 105], "mime": "image/png"}))
+                .unwrap();
+        let from_text: ImageInput =
+            serde_json::from_value(serde_json::json!({"bytes": "aGk=", "mime": "image/png"}))
+                .unwrap();
+        assert_eq!(from_array.bytes, b"hi");
+        assert_eq!(from_text, from_array);
+        assert!(
+            serde_json::from_value::<ImageInput>(
+                serde_json::json!({"bytes": "***", "mime": "image/png"})
+            )
+            .is_err()
+        );
     }
 
     #[test]

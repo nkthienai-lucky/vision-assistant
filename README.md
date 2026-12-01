@@ -230,9 +230,25 @@ VISION_ASSISTANT_GATEWAY=http://127.0.0.1:8080 python3 eval/run_eval.py \
 
 URL: https://vision-assistant-demo.khackho01125.workers.dev
 
-- **Chỉ ảnh mẫu:** trình duyệt gửi `sample_id` (6 ảnh tổng hợp trong
-  `ui/public/samples/`); Worker tự đọc bytes từ static assets của nó, nên không có
-  nội dung nào của khách tới GPU. Không có ô upload ở tab demo.
+- **Ảnh mẫu hoặc tải tệp lên:** chọn một trong 6 ảnh tổng hợp (`ui/public/samples/`,
+  Worker tự đọc từ static assets) hoặc tải lên PNG/JPEG/WEBP/PDF tới 8 MB (kéo thả,
+  dán Ctrl+V, chụp bằng camera trên điện thoại). Ảnh lớn được thu nhỏ trong trình
+  duyệt (cạnh dài 2048 px). Tệp gửi dạng base64; Worker nhận dạng định dạng từ byte
+  đầu, không tin MIME của client. PDF được gateway render từng trang bằng PyMuPDF
+  (`scripts/render_pdf.py`), chọn trang bằng `pdf_page`. Tải lên cần tick đồng ý
+  gửi tài liệu tới GPU demo; tệp không được lưu.
+- **Chọn model:** (1) `local`: Gemma 4 E4B + GLM-OCR trên GPU Modal; (2) `api`: preset
+  model API của chủ demo, chỉ hiện khi Worker có đủ `DEMO_API_BASE_URL`,
+  `DEMO_API_KEY`, `DEMO_API_MODEL` (khoá nằm trong secret, không bao giờ trả về
+  trình duyệt; cap riêng `DEMO_API_DAILY_LIMIT`, mặc định 100/ngày); (3) `custom`:
+  khách tự nhập base URL, tên model và khoá API OpenAI-compatible. Khoá chỉ đi qua
+  Worker và gateway cho đúng một request, không lưu, không log, không trả lại.
+  Gateway chỉ nhận `options.remote` khi `GATEWAY_ALLOW_REMOTE_MODEL=1` (Modal bật),
+  và chặn SSRF: chỉ https cổng 443, không userinfo/query, từ chối localhost, tên
+  nội bộ (`.local`, `.internal`…) và mọi địa chỉ riêng/loopback/link-local/CGNAT,
+  kiểm tra cả IP literal lẫn từng địa chỉ DNS trả về, không theo redirect. Với model
+  tự chọn, pipeline đọc một lượt rồi đối chiếu OCR local; không có lượt đọc lại
+  (không biết núm suy luận của endpoint lạ).
 - **Cùng pipeline với local:** container Modal chạy đúng binary gateway Rust
   (build từ `src/`) và Ollama 0.40.14 với `gemma4:e4b` + `glm-ocr:latest` nằm sẵn
   trong image. Gateway bắt buộc bearer token; chỉ Worker giữ token (secret
@@ -275,6 +291,10 @@ cd ui && npm run build && cd ../edge
 npx wrangler d1 migrations apply vision-assistant-demo-db --env demo --remote
 npx wrangler secret put DEMO_GATEWAY_URL --env demo     # URL Modal in ra ở bước 1
 npx wrangler secret put DEMO_GATEWAY_TOKEN --env demo   # cùng token với bước 1
+# Tuỳ chọn: preset model API (hiện thành lựa chọn "api" trong UI)
+npx wrangler secret put DEMO_API_KEY --env demo
+npx wrangler secret put DEMO_API_BASE_URL --env demo    # ví dụ https://api.openai.com/v1
+npx wrangler secret put DEMO_API_MODEL --env demo
 npx wrangler deploy --env demo
 ```
 
@@ -474,14 +494,15 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
 - **`verify` cần hai model cùng thường trú:** vừa khít 7.8 GB / 8 GB. Nếu GPU dùng chung
   (phải đặt `OLLAMA_MAX_LOADED_MODELS=1`), mỗi request verify đổi model và p50 tăng
   lên 14.5 s. Ảnh bị gắn cờ tốn thêm một lượt suy luận (~19–28 s tổng).
-- **PDF chưa nối:** `pipeline/pdf.rs` có helper text-layer nhưng `validate_and_decode`
-  trả lỗi rõ ràng `PdfNotWired`; UI chỉ nhận ảnh.
-- **Demo chỉ là ảnh mẫu:** demo công khai không nhận ảnh của khách. Luồng job
+- **PDF từng trang:** gateway render một trang mỗi lần bằng PyMuPDF (cần
+  `pip install pymupdf` khi chạy local; image Modal đã có). PDF nhiều trang phải đọc
+  lần lượt; chưa có tổng hợp nhiều trang, chưa dùng text layer.
+- **Tải lên ở demo công khai chưa được kiểm thử bằng tài liệu thật có nhãn.** Luồng job
   riêng tư qua R2 + Queue vẫn chưa có consumer và không được deploy (R2 chưa bật
   trên tài khoản); deployment demo trả `503 private_jobs_unavailable` cho các route đó.
 - **Không token streaming:** SSE phát một `delta` chứa toàn bộ câu trả lời.
-- **JSON bytes contract:** ảnh gửi dạng mảng số trong JSON, nên body limit là
-  128 MiB (tương đương ảnh 25 MiB sau giải mã). Base64/multipart sẽ rẻ hơn.
+- **JSON bytes contract:** `image.bytes` nhận mảng số (hợp đồng cũ) hoặc chuỗi base64
+  (nhỏ hơn ~4 lần); body limit vẫn là 128 MiB cho trường hợp mảng số.
 - **Chữ nhỏ / bảng nhiều cột:** DPI phải ≥ 200; dưới ngưỡng đó dấu tiếng Việt
   mất trước khi model thấy.
 - **Đếm và suy luận số học:** VLM đếm kém; không dùng cho bài toán đếm.
