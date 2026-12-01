@@ -1,11 +1,11 @@
 export interface SampleImage {
   id: string;
   label: string;
-  /** Static asset path shipped with the demo; never a user upload. */
+  /** Bundled sample asset path (uploads are handled separately in upload.ts). */
   src: string;
 }
 
-/** Demo tab may only send these synthetic samples; ids match edge/src/demo.ts. */
+/** Bundled synthetic samples; ids match edge/src/demo.ts. Uploads are a separate source. */
 export const SAMPLE_IMAGES: SampleImage[] = [
   { id: "invoice-clean", label: "Hoá đơn GTGT — bản in rõ", src: "/samples/invoice-01.png" },
   { id: "invoice-phone", label: "Hoá đơn GTGT — chụp nghiêng bằng điện thoại", src: "/samples/invoice-10.jpg" },
@@ -161,7 +161,7 @@ export function privateUploadAllowed(mode: PrivacyMode): boolean {
   return mode === "local_strict" || mode === "metadata_only_cloud";
 }
 
-/** The demo tab is sample-only and needs explicit consent for the GPU demo. */
+/** The private /v1/jobs demo flag is sample-only and needs explicit consent; uploads and PDFs go through /v1/demo/analyze and /v1/demo/document. */
 export function demoJobAllowed(mode: PrivacyMode, sampleId: string): boolean {
   return mode === "explicit_consent" && isSampleImageId(sampleId);
 }

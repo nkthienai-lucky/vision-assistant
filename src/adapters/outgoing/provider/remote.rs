@@ -54,6 +54,16 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_public_v4(mapped);
     }
+    // IPv4-compatible (::a.b.c.d) embeds an IPv4 target too.
+    let seg = ip.segments();
+    if seg[..6].iter().all(|part| *part == 0) {
+        return is_public_v4(Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            seg[6] as u8,
+            (seg[7] >> 8) as u8,
+            seg[7] as u8,
+        ));
+    }
     let first = ip.segments()[0];
     !(ip.is_loopback()
         || ip.is_unspecified()
@@ -62,7 +72,9 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         || (first & 0xffc0) == 0xfe80 // link local
         || (first == 0x2001 && ip.segments()[1] == 0x0db8) // documentation
         || (first == 0x0064 && ip.segments()[1] == 0xff9b) // NAT64 embeds an IPv4 target
-        || first == 0x2002) // 6to4 embeds an IPv4 target
+        || first == 0x2002 // 6to4 embeds an IPv4 target
+        || (first & 0xffc0) == 0xfec0 // deprecated site-local
+        || (first == 0x2001 && ip.segments()[1] == 0)) // Teredo
 }
 
 /// Reasons a caller-supplied endpoint is refused. Codes only; no echo of the URL.
@@ -169,6 +181,9 @@ impl RemoteDialer {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
+            // A proxy from the environment would be dialled instead of the target,
+            // bypassing the address check below.
+            .no_proxy()
             .dns_resolver(Arc::new(PublicOnlyResolver))
             .build()
             .expect("failed to build the remote-model HTTP client");
@@ -306,5 +321,8 @@ mod tests {
         assert!(is_public_ip("2606:4700::1111".parse().unwrap()));
         assert!(!is_public_ip("64:ff9b::a00:1".parse().unwrap()));
         assert!(!is_public_ip("2002:a00:1::1".parse().unwrap()));
+        assert!(!is_public_ip("::10.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("fec0::1".parse().unwrap()));
+        assert!(!is_public_ip("2001:0:4136:e378::1".parse().unwrap()));
     }
 }

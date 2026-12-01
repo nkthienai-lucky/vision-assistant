@@ -266,7 +266,7 @@ export function SourceStep(props: SourceProps) {
                 disabled={props.disabled}
                 onChange={(event) => props.onPdfPage(Math.max(1, Math.min(300, Math.trunc(Number(event.target.value)) || 1)))}
               />
-              <span className="hint">Mỗi lần đọc một trang. PDF nhiều trang: đổi số trang rồi chạy lại.</span>
+              <span className="hint">Mỗi lần đọc một trang. PDF nhiều trang: đổi số trang rồi chạy lại, hoặc chọn “Đọc toàn bộ chữ”.</span>
             </label>
           ) : null}
 

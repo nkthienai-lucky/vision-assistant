@@ -28,6 +28,9 @@ pub const MAX_RUNNING: usize = 2;
 const SLOT_WAIT: Duration = Duration::from_secs(300);
 /// Pages that fail in a row before the job gives up (OCR is down).
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
+/// Pause after each page so an interactive request can take the GPU slot
+/// between two pages (admission is non-blocking, so it needs a gap to win).
+const YIELD_BETWEEN_PAGES: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -147,6 +150,15 @@ impl Job {
         inner.results.push(page);
     }
 
+    pub fn fail(&self, code: &str) {
+        let mut inner = self.lock();
+        if inner.status == JobStatus::Running {
+            inner.status = JobStatus::Failed;
+            inner.error = Some(code.to_owned());
+            inner.finished = Some(Instant::now());
+        }
+    }
+
     pub fn finish_done(&self) {
         self.finish(JobStatus::Done, None);
     }
@@ -192,6 +204,15 @@ impl DocumentStore {
         }
     }
 
+    /// Whether a new job could start now (cheap pre-check before inspecting a PDF).
+    pub fn has_capacity(&self) -> bool {
+        self.lock()
+            .values()
+            .filter(|job| job.lock().status == JobStatus::Running)
+            .count()
+            < MAX_RUNNING
+    }
+
     /// Register a job whose text-layer pages are already read.
     pub fn start(&self, pages: &[PageText], first: u32, last: u32) -> Result<Arc<Job>, StartError> {
         let mut jobs = self.lock();
@@ -205,8 +226,22 @@ impl DocumentStore {
             .values()
             .filter(|job| job.lock().status == JobStatus::Running)
             .count();
-        if running >= MAX_RUNNING || jobs.len() >= MAX_JOBS {
+        if running >= MAX_RUNNING {
             return Err(StartError::Busy);
+        }
+        // Finished jobs are only a cache: make room by dropping the oldest.
+        while jobs.len() >= MAX_JOBS {
+            let oldest = jobs
+                .iter()
+                .filter_map(|(id, job)| job.lock().finished.map(|at| (at, id.clone())))
+                .min()
+                .map(|(_, id)| id);
+            match oldest {
+                Some(id) => {
+                    jobs.remove(&id);
+                }
+                None => return Err(StartError::Busy),
+            }
         }
         let selected: Vec<&PageText> = pages
             .iter()
@@ -298,6 +333,7 @@ pub async fn run<O, V>(
             Ok(Err(code)) => Err(code),
             Err(_) => Err("internal_error".to_owned()),
         };
+        tokio::time::sleep(YIELD_BETWEEN_PAGES).await;
         match outcome {
             Ok(text) => {
                 failures = 0;
@@ -308,6 +344,13 @@ pub async fn run<O, V>(
                     text,
                     error: None,
                 });
+            }
+            Err(code) if code == "cancelled" => {
+                if let Some((_, pending)) = current.take() {
+                    pending.abort();
+                }
+                job.finish(JobStatus::Cancelled, None);
+                return;
             }
             Err(code) => {
                 failures += 1;
@@ -329,7 +372,11 @@ pub async fn run<O, V>(
             }
         }
     }
-    job.finish(JobStatus::Done, None);
+    if job.cancelled() {
+        job.finish(JobStatus::Cancelled, None);
+    } else {
+        job.finish(JobStatus::Done, None);
+    }
 }
 
 /// OCR one page, waiting for a GPU slot (interactive requests share it).
@@ -364,5 +411,59 @@ where
             }
             Err(SchedulerError::Internal(_)) => return Err("internal_error".to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text_page(page: u32) -> PageText {
+        PageText {
+            page,
+            chars: 100,
+            usable: true,
+            text: format!("page {page}"),
+        }
+    }
+
+    #[test]
+    fn a_full_store_drops_the_oldest_finished_job_instead_of_refusing() {
+        let store = DocumentStore::default();
+        let pages = [text_page(1)];
+        let mut first = None;
+        for _ in 0..MAX_JOBS {
+            let job = store.start(&pages, 1, 1).unwrap();
+            job.finish_done();
+            first.get_or_insert_with(|| job.id().to_owned());
+        }
+        let extra = store.start(&pages, 1, 1).expect("room is made");
+        assert!(store.get(extra.id()).is_some());
+        assert!(
+            store.get(first.as_deref().unwrap()).is_none(),
+            "oldest dropped"
+        );
+    }
+
+    #[test]
+    fn running_jobs_are_limited_and_never_evicted() {
+        let store = DocumentStore::default();
+        let pages = [text_page(1)];
+        for _ in 0..MAX_RUNNING {
+            store.start(&pages, 1, 1).unwrap();
+        }
+        assert!(!store.has_capacity());
+        assert_eq!(store.start(&pages, 1, 1).err(), Some(StartError::Busy));
+    }
+
+    #[test]
+    fn a_failed_supervisor_marks_the_job_failed_once() {
+        let store = DocumentStore::default();
+        let job = store.start(&[text_page(1)], 1, 1).unwrap();
+        job.fail("internal_error");
+        job.fail("other");
+        let progress = job.progress();
+        assert_eq!(progress.status, JobStatus::Failed);
+        assert_eq!(progress.error.as_deref(), Some("internal_error"));
     }
 }

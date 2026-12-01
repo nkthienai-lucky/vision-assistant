@@ -8,6 +8,12 @@ import type { Env } from "./types";
  *
  * Secrets: the gateway token and the preset API key live only in Worker
  * secrets. A visitor's own key is forwarded once and never stored or logged.
+ *
+ * Whole PDFs: POST /v1/demo/document starts a gateway job (text layer free, scanned
+ * pages OCR'd, capped by DEMO_MAX_OCR_PAGES and charged to the daily budget); the
+ * client polls GET /v1/demo/document/{id}. Known gaps: polling is not rate limited,
+ * and the page charge is added after the job is accepted, so the daily cap can be
+ * overrun by up to DEMO_MAX_OCR_PAGES per job.
  */
 export interface DemoSample {
   id: string;

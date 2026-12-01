@@ -99,6 +99,7 @@ async function createAnalysisJob(request: Request, env: Env): Promise<Response> 
   const mode = privacyMode(input.privacy_mode);
   if (!mode) return json({ error: "invalid_privacy_mode" }, 400);
   const demo = input.demo === true;
+  // Legacy private-job demo flag. The public demo uses /v1/demo/*, which accepts samples and uploads.
   if (demo && (mode !== "explicit_consent" || input.sample_only !== true)) {
     return json({ error: "demo_requires_sample_only_and_explicit_consent" }, 400);
   }
@@ -204,7 +205,7 @@ const worker = {
         {
           providers: ["modal", "ollama", "llama_cpp"],
           demo_provider: "modal",
-          // The demo runs synchronously via /v1/demo/analyze; the job queue has no consumer.
+          // The demo runs via /v1/demo/analyze (one page) and /v1/demo/document (whole PDF, polled); the job queue has no consumer.
           demo_ready: demoConfigured(env),
         },
         200,

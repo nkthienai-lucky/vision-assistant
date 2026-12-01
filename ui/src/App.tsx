@@ -127,15 +127,22 @@ export default function App() {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let misses = 0;
+    let shown = -1;
     const tick = async () => {
       try {
         const progress = await demo.documentProgress(docId);
         if (cancelled) return;
         misses = 0;
         setDocProgress(progress);
-        // Fetch the pages as they arrive so long jobs show partial text.
-        setDocPages(await demo.documentPages(docId));
-        if (progress.status === "running" && !cancelled) timer = setTimeout(tick, 1500);
+        const finished = progress.status !== "running";
+        // Re-download the text only when it changed (it can be megabytes).
+        if (finished || progress.pages_done !== shown) {
+          const pages = await demo.documentPages(docId);
+          if (cancelled) return;
+          shown = progress.pages_done;
+          setDocPages(pages);
+        }
+        if (!finished) timer = setTimeout(tick, 1500);
         else setBusy(false);
       } catch (cause) {
         if (cancelled) return;
@@ -165,6 +172,7 @@ export default function App() {
   }, [picked?.previewUrl]);
 
   const clearOutput = useCallback(() => {
+    setBusy(false);
     setResult(null);
     setError(null);
     setDocStart(null);
@@ -325,6 +333,7 @@ export default function App() {
       {privateSupported ? (
         <Segmented
           label="Nơi xử lý"
+          disabled={busy}
           value={mode}
           onChange={(next) => {
             setMode(next);
@@ -404,7 +413,7 @@ export default function App() {
             <Card step={2} title="Đọc toàn bộ chữ">
               <p className="notice">
                 Lớp chữ có sẵn của PDF được lấy trực tiếp. Trang quét được đọc bằng GLM-OCR trên GPU, lần lượt từng
-                trang (khoảng 3–10 giây mỗi trang). Demo giới hạn 30 trang quét mỗi lần và 8 MB mỗi tệp.
+                trang (khoảng 3 giây mỗi trang, lâu hơn khi GPU đang nguội). Demo giới hạn 30 trang quét mỗi lần và 8 MB mỗi tệp.
               </p>
             </Card>
           ) : (

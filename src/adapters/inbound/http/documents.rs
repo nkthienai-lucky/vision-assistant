@@ -51,6 +51,12 @@ where
     if pipeline.ocr_is_remote() && !PolicyGate::new().cloud_content_allowed(request.privacy_mode) {
         return error(StatusCode::FORBIDDEN, json!({ "error": "policy_denied" }));
     }
+    if !state.documents().has_capacity() {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({ "error": "documents_busy", "retry_after": 15 }),
+        );
+    }
     let bytes = request.file.bytes;
     if !bytes.starts_with(b"%PDF-") || bytes.len() > MAX_PDF_BYTES {
         return error(StatusCode::BAD_REQUEST, json!({ "error": "invalid_pdf" }));
@@ -112,13 +118,20 @@ where
     if scans.is_empty() {
         job.finish_done();
     } else {
-        tokio::spawn(documents::run(
+        let worker = tokio::spawn(documents::run(
             Arc::clone(&job),
             Arc::new(file),
             scans.clone(),
             pipeline,
             state.scheduler(),
         ));
+        // A panic inside the job must not leave it "running" forever.
+        let watched = Arc::clone(&job);
+        tokio::spawn(async move {
+            if worker.await.is_err() {
+                watched.fail("internal_error");
+            }
+        });
     }
     (
         StatusCode::ACCEPTED,

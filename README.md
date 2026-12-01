@@ -2,11 +2,13 @@
 
 Single-user portfolio project: nhận **ảnh** hoá đơn, trích xuất JSON có schema,
 kiểm chứng bằng luật deterministic, và so sánh chất lượng giữa các provider.
-PDF chưa được nối vào pipeline (xem Hạn chế).
+PDF: đọc từng trang hoặc đọc toàn bộ tài liệu (lớp chữ trước, chỉ OCR trang quét).
+
+Trạng thái hiện tại: [STATUS.md](STATUS.md). Nhật ký bài học: [LESSONS.md](LESSONS.md).
 
 **Demo công khai:** https://vision-assistant-demo.khackho01125.workers.dev
-(chỉ ảnh mẫu tổng hợp; GPU khởi động khi có người mở trang, lần đầu sau khi nghỉ
-mất khoảng 1–2 phút).
+(ảnh mẫu tổng hợp hoặc tải tệp lên; GPU khởi động khi có người mở trang, lần đầu sau
+khi nghỉ mất khoảng 1–2 phút).
 
 - **Control plane:** Rust + Axum (private, mặc định loopback, chỉ ra ngoài qua Tunnel).
 - **Public edge:** Cloudflare Worker + D1 + Queue + R2 presigned upload.
@@ -32,7 +34,7 @@ Browser (ui/) ──► Worker (edge/) ──► D1 (job state) ──► Queue 
                                         └─► OCR glm-ocr (1536 px) → validator + đối chiếu
                                                └─► có cờ? VLM có suy luận → đối chiếu lại
                                   (gemma4 + glm-ocr cùng thường trú: 7.8 GB / 8 GB)
-Demo công khai (sample-only):
+Demo công khai (ảnh mẫu, tải lên, đọc toàn bộ PDF):
 Browser ──► Worker vision-assistant-demo (UI tĩnh + /v1/demo/*)
                └─► Modal GPU container: gateway Rust + Ollama (gemma4 + glm-ocr)
 ```
@@ -267,6 +269,20 @@ mẫu; PDF một trang render và đọc đúng. Sai duy nhất: gemma4 sai mộ
 và các lượt kế tiếp báo `gpu_saturated` cho tới khi lượt đó xong; UI tránh được vì gọi
 `/v1/demo/status` đánh thức GPU trước.
 
+**Đọc toàn bộ PDF qua demo:** nút "Đọc toàn bộ chữ" gọi `POST /v1/demo/document`, UI hỏi
+tiến độ rồi lấy kết quả (thanh tiến độ, tìm kiếm, xuất). Chi tiết giới hạn ở mục
+"Hạn chế đã biết".
+
+Đo thật PDF quét 20 trang (2026-12-01, qua URL công khai): ghép từ 20 ảnh `eval/fixtures`
+thành một PDF 2.9 MB, cả 20 trang cần OCR. Gateway 61 s (3.1 s/trang), 71 s tính cả upload,
+0 trang lỗi. So với nhãn chuẩn (so khớp bỏ dấu): `tax_id` 14/14, `total` 20/20, ngày 20/20,
+tên nhà cung cấp 17/20 (sai ở invoice-02, invoice-08, receipt-07).
+
+UI end-to-end (2026-12-01, Chromium headless chạy với URL công khai): 11/11 bước (tải
+trang, danh sách model, chạy ảnh mẫu bằng preset API 15–18 s, tab JSON, vùng tải lên, tải
+jpg lên Gemma 8–15 s, đọc toàn bộ PDF 20 trang 34 s, tìm kiếm, mobile 390 px không cuộn
+ngang, dark mode), 0 lỗi console. Mobile chỉ được giả lập, chưa thử trên điện thoại thật.
+
 Đo thời gian (2026-11-30, pipeline v3, GPU T4):
 
 | Trường hợp | Thời gian người dùng chờ |
@@ -361,7 +377,10 @@ Warning chỉ nêu tên field, không chứa giá trị. File schema:
 | `GET /v1/jobs/:id` | Trạng thái + version (CAS) |
 | `GET /v1/providers` | Danh sách provider cho phép; `demo_ready` = demo đã cấu hình gateway |
 | `GET /v1/demo/status` | Public: `{configured, ready}`; đồng thời đánh thức GPU |
-| `POST /v1/demo/analyze` | Public: `{sample_id, verify}` → kết quả gateway; rate limit theo IP + trần theo ngày |
+| `GET /v1/demo/models` | Public: danh sách model (`local`, `api` nếu có preset, `custom`) |
+| `POST /v1/demo/analyze` | Public: `{sample_id, verify}` hoặc tệp tải lên (+ `options.remote` cho model tự chọn) → kết quả gateway; rate limit theo IP + trần theo ngày |
+| `POST /v1/demo/document` | Public: bắt đầu đọc toàn bộ PDF (job trong bộ nhớ gateway) |
+| `GET` / `DELETE /v1/demo/document/{id}`, `GET /v1/demo/document/{id}/result` | Public: tiến độ / huỷ / kết quả |
 | `GET /v1/health` | Public health check |
 
 ```bash
@@ -510,13 +529,21 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
   quét mỗi lần (`DEMO_MAX_OCR_PAGES`), 8 MB, mỗi trang quét tính vào hạn mức ngày. Đo
   thật qua URL công khai (2026-12-01, GPU ấm): PDF 40 trang có lớp chữ xong trong
   5.3 s (gần như chỉ là upload); PDF 6 trang gồm 2 ảnh quét: 5.5 s cho 2 trang OCR
-  (~2.8 s/trang; lần đầu 12.9 s vì nạp model); 31 trang quét bị từ chối trước khi chạy.
-  Job nằm trong bộ nhớ gateway: khởi động lại container thì mất. Chưa thử PDF quét thật
-  nhiều trang, nên thời gian cho tài liệu dày chữ có thể cao hơn.
-- **PDF từng trang:** gateway render một trang mỗi lần bằng PyMuPDF (cần
-  `pip install pymupdf` khi chạy local; image Modal đã có). PDF nhiều trang phải đọc
-  lần lượt; chưa có tổng hợp nhiều trang, chưa dùng text layer.
-- **Tải lên ở demo công khai chưa được kiểm thử bằng tài liệu thật có nhãn.** Luồng job
+  (~2.8 s/trang; lần đầu 12.9 s vì nạp model); PDF quét 20 trang: 61 s (3.1 s/trang);
+  31 trang quét bị từ chối (`too_many_pages`, 413) trước khi chạy; chọn trang 3–5 chạy
+  đúng; job id lạ trả `job_not_found`. Job nằm trong bộ nhớ gateway (giữ 30 phút): khởi
+  động lại container thì mất.
+- **PDF từng trang (trích xuất có schema):** gateway render một trang mỗi lần bằng PyMuPDF
+  (cần `pip install pymupdf` khi chạy local; image Modal đã có), chọn trang bằng `pdf_page`.
+  Chưa có tổng hợp trường có schema cho nhiều trang; PDF nhiều trang đọc chữ qua chế độ
+  đọc toàn bộ ở trên.
+- **PDF có lớp chữ thật chưa được thử:** chỉ thử PDF tạo tay (ASCII) và PDF quét; chưa thử
+  PDF số thật có dấu tiếng Việt và bảng. PyMuPDF chưa cài ở máy local nên render PDF local
+  chưa được thử (code PDF được test bằng script giả).
+- **Thông lượng đọc toàn bộ:** OCR ~3 s/trang, nên 200 trang quét mất 10+ phút và vượt
+  trần 30 trang của demo. Gateway chạy một job GPU tại một thời điểm (tối đa 2 job chạy,
+  giữ 16 job, 30 phút): khi một trang đang OCR, lượt phân tích tương tác nhận `gpu_saturated`.
+- **Tải lên ở demo công khai chưa được kiểm thử bằng tài liệu thật có nhãn** (toàn bộ dữ liệu đã đo là tổng hợp). Luồng job
   riêng tư qua R2 + Queue vẫn chưa có consumer và không được deploy (R2 chưa bật
   trên tài khoản); deployment demo trả `503 private_jobs_unavailable` cho các route đó.
 - **Không token streaming:** SSE phát một `delta` chứa toàn bộ câu trả lời.
@@ -528,6 +555,7 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
 - **VRAM:** RTX 5060 8GB, một request GPU tại một thời điểm (chạy song song chậm hơn
   tuần tự). Admission fail-closed. Đặt `OLLAMA_MAX_LOADED_MODELS=2` và
   `OLLAMA_NUM_PARALLEL=1` (xem `.env.example`).
+- **Khoá API preset từng bị dán vào chat:** cần xoay khoá (lưu ở secret Worker `DEMO_API_KEY`).
 - **Modal cold start:** 162 s lần đầu, 29 s các lần sau (cache JIT CUDA) tới khi
   sẵn sàng; lượt đầu 19–25 s, sau đó 3–12 s. GPU tự tắt sau 2 phút rảnh.
 - **Dấu tiếng Việt:** rủi ro cao nhất ở tiền và ngày; `diacritic_error_rate`

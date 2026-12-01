@@ -48,6 +48,7 @@ export interface Env {
   /** Modal gateway base URL and its bearer token (secret); demo is off without both. */
   DEMO_GATEWAY_URL?: string;
   DEMO_GATEWAY_TOKEN?: string;
+  /** GPU runs per UTC day (default 300); scanned pages of whole-document jobs count too. */
   DEMO_DAILY_LIMIT?: string;
   /** Hosted-API preset ("api" in the model picker); off unless all three are set. */
   DEMO_API_BASE_URL?: string;

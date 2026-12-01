@@ -5,6 +5,11 @@ and the release build of the Axum gateway. The gateway requires a bearer token
 (Modal secret `vision-gateway-demo`, key GATEWAY_AUTH_TOKEN); only the
 Cloudflare Worker holds it, so the Worker stays the single public entrypoint.
 
+PDFs: PyMuPDF helpers (/opt/render_pdf.py, /opt/pdf_inspect.py) power /v1/documents;
+jobs are in memory and lost when the container restarts. GATEWAY_ALLOW_REMOTE_MODEL=1
+lets a request name a hosted model (SSRF-guarded). modal_app.py (legacy endpoint) uses
+the separate secret `vlm-demo-auth`.
+
 Deploy:  modal deploy modal/gateway_app.py
 """
 
@@ -28,7 +33,8 @@ image = (
     .apt_install("curl", "ca-certificates", "build-essential", "pkg-config", "zstd")
     .run_commands(f"curl -fsSL https://ollama.com/install.sh | OLLAMA_VERSION={OLLAMA_VERSION} sh")
     .env({"OLLAMA_MODELS": MODELS_DIR})
-    # PDF input: PyMuPDF renders one page to PNG (scripts/render_pdf.py).
+    # PDF input: PyMuPDF inspects the text layer per page (pdf_inspect.py) and renders
+    # scanned pages to PNG (render_pdf.py).
     .pip_install("pymupdf==1.26.4")
     .add_local_file(REPO / "scripts" / "render_pdf.py", "/opt/render_pdf.py", copy=True)
     .add_local_file(REPO / "scripts" / "pdf_inspect.py", "/opt/pdf_inspect.py", copy=True)

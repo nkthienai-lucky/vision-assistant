@@ -52,6 +52,7 @@ pub fn helper_command_with_script(pdf_path: &Path, script_path: &Path) -> Comman
     command
 }
 
+/// Legacy single-call text-layer helper; whole-document reading uses `PdfFile::inspect`.
 /// Uses `VISION_ASSISTANT_OCR_SCRIPT` when set, with the source-tree script as default.
 pub fn helper_command(pdf_path: &Path) -> Command {
     let script = std::env::var_os(HELPER_SCRIPT_ENV)
@@ -68,10 +69,11 @@ pub fn helper_command(pdf_path: &Path) -> Command {
 fn read_bounded<R: Read + Send + 'static>(
     reader: R,
     sender: mpsc::Sender<io::Result<(Vec<u8>, usize)>>,
+    limit: u64,
 ) {
     let mut buffer = Vec::new();
     let result = reader
-        .take(MAX_HELPER_OUTPUT_BYTES.saturating_add(1))
+        .take(limit.saturating_add(1))
         .read_to_end(&mut buffer);
     let _ = sender.send(result.map(|count| (buffer, count)));
 }
@@ -111,6 +113,15 @@ pub fn run_helper_command(
 
 /// Runs a helper command with bounded output and a deadline; returns stdout.
 pub fn run_helper_bytes(command: &mut Command, timeout: Duration) -> Result<Vec<u8>, PdfError> {
+    run_helper_bytes_limited(command, timeout, MAX_HELPER_OUTPUT_BYTES)
+}
+
+/// As [`run_helper_bytes`] with an explicit stdout limit.
+pub fn run_helper_bytes_limited(
+    command: &mut Command,
+    timeout: Duration,
+    max_output: u64,
+) -> Result<Vec<u8>, PdfError> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -127,8 +138,9 @@ pub fn run_helper_bytes(command: &mut Command, timeout: Duration) -> Result<Vec<
 
     let (stdout_tx, stdout_rx) = mpsc::channel();
     let (stderr_tx, stderr_rx) = mpsc::channel();
-    let stdout_thread = thread::spawn(move || read_bounded(stdout, stdout_tx));
-    let stderr_thread = thread::spawn(move || read_bounded(stderr, stderr_tx));
+    let stdout_thread = thread::spawn(move || read_bounded(stdout, stdout_tx, max_output));
+    let stderr_thread =
+        thread::spawn(move || read_bounded(stderr, stderr_tx, MAX_HELPER_OUTPUT_BYTES));
 
     let (stdout_bytes, stdout_count) = match stdout_rx.recv_timeout(timeout) {
         Ok(Ok(value)) => value,
@@ -157,12 +169,12 @@ pub fn run_helper_bytes(command: &mut Command, timeout: Duration) -> Result<Vec<
             ));
         }
     };
-    if stdout_count as u64 > MAX_HELPER_OUTPUT_BYTES {
+    if stdout_count as u64 > max_output {
         return Err(abort(
             &mut child,
             stdout_thread,
             stderr_thread,
-            PdfError::OutputTooLarge(MAX_HELPER_OUTPUT_BYTES),
+            PdfError::OutputTooLarge(max_output),
         ));
     }
 
@@ -223,6 +235,8 @@ const RENDER_SCRIPT_ENV: &str = "VISION_ASSISTANT_PDF_RENDER_SCRIPT";
 const INSPECT_SCRIPT_ENV: &str = "VISION_ASSISTANT_PDF_INSPECT_SCRIPT";
 /// Rendering one page is far quicker than OCR; this bounds a hostile file.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Stdout cap for the per-page text report (300 dense pages).
+const MAX_INSPECT_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 /// Reading the text layer of up to 300 pages.
 pub const INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Marker the helper prints when PyMuPDF is not installed (exit code 3).
@@ -297,9 +311,12 @@ impl PdfFile {
             .arg(script_path(INSPECT_SCRIPT_ENV, "pdf_inspect.py"))
             .arg("--pdf")
             .arg(&self.path);
-        let parsed: InspectOutput =
-            serde_json::from_slice(&run_helper_bytes(&mut command, INSPECT_TIMEOUT)?)
-                .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+        let parsed: InspectOutput = serde_json::from_slice(&run_helper_bytes_limited(
+            &mut command,
+            INSPECT_TIMEOUT,
+            MAX_INSPECT_OUTPUT_BYTES,
+        )?)
+        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
         Ok(parsed.pages)
     }
 

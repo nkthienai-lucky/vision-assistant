@@ -43,10 +43,8 @@ pub enum PreprocessError {
     PixelCap,
     #[error("image bytes do not match a supported image format")]
     InvalidMagic,
-    #[error(
-        "PDF input is not wired into the image pipeline yet; the text-layer helper exists in pipeline/pdf.rs"
-    )]
-    PdfNotWired,
+    #[error("PDF bytes must be rendered to an image (pipeline/pdf.rs) before decoding")]
+    PdfNotRendered,
     #[error("PDF could not be rendered: {0}")]
     Pdf(String),
     #[error("MIME hint does not match the decoded image format")]
@@ -136,7 +134,7 @@ pub fn validate_and_decode(
     }
 
     if bytes.starts_with(b"%PDF-") || mime_hint.eq_ignore_ascii_case("application/pdf") {
-        return Err(PreprocessError::PdfNotWired);
+        return Err(PreprocessError::PdfNotRendered);
     }
     let format = sniff_format(bytes).ok_or(PreprocessError::InvalidMagic)?;
     let expected_mime = canonical_mime(format);
