@@ -1,6 +1,6 @@
 # Trạng thái hiện tại — vision-assistant
 
-Last updated: 2026-12-01, after commit 4356f51 (review fixes and docs in the next commit; see `git log`)
+Last updated: 2026-12-01, commit d149b5a (xem `git log` cho các commit sau đó)
 
 Khi đổi code, cập nhật: README.md, STATUS.md, LESSONS.md, .env.example, comment trong wrangler/modal, roadmap docs
 (`AI-Engineer-Roadmap/docs/cores/04-VLM/06-project-vision-assistant.md`, `07-resources-and-common-pitfalls.md`).
