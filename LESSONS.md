@@ -29,6 +29,8 @@ Mỗi mục: ngày, chuyện gì xảy ra, vì sao, lần sau làm gì.
 - 2026-12-01 — File khoá trong scratchpad bị xoá giữa phiên. Lần sau: không dựa vào scratchpad cho secret; hỏi lại người dùng.
 - 2026-12-01 — Kho job giữ job đã xong 30 phút nhưng đếm chung với giới hạn 16: 16 PDF chữ rẻ tiền chặn mọi người; job tài liệu xin slot GPU liên tục nên request tương tác bị `gpu_saturated`. Đã sửa (dọn job xong cũ nhất khi đầy; nghỉ 400 ms giữa các trang; supervisor đánh dấu job lỗi khi panic; huỷ ở trang cuối ra `cancelled`). Lần sau: với bộ nhớ có giới hạn, đặt chính sách loại bỏ ngay từ đầu; với tài nguyên dùng chung, thiết kế nhường chỗ.
 
+- 2026-12-01 — Tưởng đã nhường GPU cho request tương tác bằng cách nghỉ 400 ms giữa các trang, nhưng đo thật (job 29 trang + một request chen vào) vẫn `gpu_saturated`: admission không chờ nên khoảng nghỉ ngắn gần như không trúng. Lần sau: kiểm bằng phép đo có request cạnh tranh, và thiết kế ưu tiên thật (hàng chờ/cờ "đang có người chờ") thay vì khe thời gian.
+
 ## WARNING
 
 - Hai model cùng thường trú phụ thuộc thứ tự nạp (VLM trước, rồi OCR) và `OLLAMA_MAX_LOADED_MODELS=2`; preflight VRAM phải biết model của mình đã nằm sẵn (2026-11-30).

@@ -27,6 +27,7 @@ Trạng thái git: xem `git status -sb`; nhật ký thay đổi ở `git log --o
 - Tải lên 2 ảnh x 3 model khớp kết quả ảnh mẫu.
 - Đọc toàn bộ PDF quét 20 trang (ghép từ 20 fixture, 2.9 MB): gateway 61 s, 3.1 s/trang, 71 s tổng, 0 trang lỗi.
   Theo nhãn: `tax_id` 14/14, total 20/20, ngày 20/20, tên 17/20 (invoice-02, invoice-08, receipt-07; so khớp bỏ dấu).
+- PDF quét 29 trang (sát trần 30; 20 fixture + 9 lặp, 4.5 MB): gateway 85 s, 2.9 s/trang, 101 s tổng, 0 trang lỗi; tax_id 23/23, total 29/29, ngày 29/29, tên 24/29.
 - PDF 40 trang có lớp chữ: 5.3 s, 0 OCR. PDF 6 trang (2 quét): 12.9 s lần đầu, 5.5 s khi ấm. 31 trang quét: `too_many_pages` (413). Trang 3–5 chạy đúng. Job id lạ: `job_not_found`.
 - Gateway local (RTX 5060): model từ xa chạy khi có đồng ý; `local_strict` -> 403 `policy_denied`; khoá sai -> 502 `remote_auth_failed`; base_url 127.0.0.1 -> 400 `remote_model_rejected`; khoá không có trong log. Request local đầu tiên 67 s (nạp model nguội).
 - UI end-to-end bằng Chromium headless: 11/11 bước, 0 lỗi console (chi tiết ở README).
@@ -70,6 +71,8 @@ Test live: gọi `GET /v1/demo/status` trước để đánh thức GPU, rồi `
 (tệp nằm dưới `~/snap/chromium/common`); Chromium của Playwright thiếu thư viện hệ thống.
 
 ## Giới hạn đã biết
+
+- Nhường GPU giữa các trang (nghỉ 400 ms) KHÔNG đủ: trong lúc job 29 trang chạy, một request tương tác thử lúc ~25 s vẫn nhận `gpu_saturated` (đo 2026-12-01). Cần ưu tiên thật: request tương tác chờ tối đa vài giây khi có job, và job tạm dừng khi có request đang chờ.
 
 - OCR trang quét ~3 s/trang; 200 trang quét 10+ phút, vượt trần demo 30 trang.
 - Job đọc tài liệu nằm trong bộ nhớ gateway, mất khi container khởi động lại (giữ 30 phút, tối đa 2 chạy, 16 giữ lại).
