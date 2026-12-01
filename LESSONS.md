@@ -31,6 +31,8 @@ Mỗi mục: ngày, chuyện gì xảy ra, vì sao, lần sau làm gì.
 
 - 2026-12-01 — Tưởng đã nhường GPU cho request tương tác bằng cách nghỉ 400 ms giữa các trang, nhưng đo thật (job 29 trang + một request chen vào) vẫn `gpu_saturated`: admission không chờ nên khoảng nghỉ ngắn gần như không trúng. Lần sau: kiểm bằng phép đo có request cạnh tranh, và thiết kế ưu tiên thật (hàng chờ/cờ "đang có người chờ") thay vì khe thời gian.
 
+- 2026-12-01 — Sửa thật cho vụ nhường GPU: cờ "có request đang chờ" (job nghỉ trước mỗi trang) + request chờ tối đa 20 s khi có job đang chạy. Đo lại trên bản công khai: request chen ngang giữa job 29 trang giờ chạy được (14.8 s gồm chờ), job vẫn xong đủ 29 trang trong 84.4 s. Lần sau: sửa theo phép đo có cạnh tranh, rồi đo lại đúng kịch bản đó.
+
 ## WARNING
 
 - Hai model cùng thường trú phụ thuộc thứ tự nạp (VLM trước, rồi OCR) và `OLLAMA_MAX_LOADED_MODELS=2`; preflight VRAM phải biết model của mình đã nằm sẵn (2026-11-30).

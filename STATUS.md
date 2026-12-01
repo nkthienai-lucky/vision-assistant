@@ -72,7 +72,7 @@ Test live: gọi `GET /v1/demo/status` trước để đánh thức GPU, rồi `
 
 ## Giới hạn đã biết
 
-- Nhường GPU giữa các trang (nghỉ 400 ms) KHÔNG đủ: trong lúc job 29 trang chạy, một request tương tác thử lúc ~25 s vẫn nhận `gpu_saturated` (đo 2026-12-01). Cần ưu tiên thật: request tương tác chờ tối đa vài giây khi có job, và job tạm dừng khi có request đang chờ.
+- Ưu tiên GPU: request tương tác chờ tối đa 20 s khi có job tài liệu và job nhường giữa các trang (đã đo 2026-12-01: job 29 trang quét + request chen ngang giữa chừng -> request chạy được sau 14.8 s gồm thời gian chờ, job vẫn xong 29/29 trong 84.4 s). Nhiều request tương tác cùng lúc vẫn xếp hàng một-một.
 
 - OCR trang quét ~3 s/trang; 200 trang quét 10+ phút, vượt trần demo 30 trang.
 - Job đọc tài liệu nằm trong bộ nhớ gateway, mất khi container khởi động lại (giữ 30 phút, tối đa 2 chạy, 16 giữ lại).
