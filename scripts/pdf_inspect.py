@@ -16,6 +16,9 @@ import sys
 MAX_PAGES = 300
 MIN_CHARS = 40
 MAX_GARBAGE_RATIO = 0.2
+# A real text layer uses many different characters; one repeated glyph (a missing-glyph
+# placeholder) is not text.
+MIN_DISTINCT_CHARS = 5
 
 
 def fail(message: str, code: int = 2) -> None:
@@ -50,7 +53,11 @@ def main() -> None:
             text = document[index].get_text("text", sort=True).strip()
             real = [char for char in text if not char.isspace()]
             bad = sum(1 for char in real if garbage(char))
-            usable = len(real) >= MIN_CHARS and bad / max(len(real), 1) <= MAX_GARBAGE_RATIO
+            usable = (
+                len(real) >= MIN_CHARS
+                and bad / max(len(real), 1) <= MAX_GARBAGE_RATIO
+                and len(set(real)) >= MIN_DISTINCT_CHARS
+            )
             pages.append({"page": index + 1, "chars": len(real), "usable": usable, "text": text if usable else ""})
     json.dump({"pages": pages}, sys.stdout)
 

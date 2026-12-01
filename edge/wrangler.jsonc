@@ -59,7 +59,9 @@
       },
       "ratelimits": [
         // Per visitor IP: 6 demo runs per minute.
-        { "name": "DEMO_RATE_LIMITER", "namespace_id": "4101", "simple": { "limit": 6, "period": 60 } }
+        { "name": "DEMO_RATE_LIMITER", "namespace_id": "4101", "simple": { "limit": 6, "period": 60 } },
+        // Per visitor IP: 120 polls/cancels per minute (the UI needs at most ~80).
+        { "name": "DEMO_POLL_LIMITER", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
       ],
       "vars": {
         "R2_ACCOUNT_ID": "unused",

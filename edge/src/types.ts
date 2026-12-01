@@ -61,4 +61,6 @@ export interface Env {
   /** Scanned pages one whole-document job may OCR (default 30). */
   DEMO_MAX_OCR_PAGES?: string;
   DEMO_RATE_LIMITER?: RateLimit;
+  /** Per-IP limiter for polling/cancelling document jobs; absent in tests. */
+  DEMO_POLL_LIMITER?: RateLimit;
 }

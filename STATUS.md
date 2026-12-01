@@ -40,7 +40,7 @@ Trạng thái git: xem `git status -sb`; nhật ký thay đổi ở `git log --o
 - PyMuPDF chưa cài local, render PDF local chưa thử (code được test bằng script giả qua biến môi trường).
 - Chưa thử trên điện thoại thật (mới giả lập 390 px).
 - Khoá API preset từng bị dán vào chat hai lần: chủ dự án cần xoay khoá rồi `wrangler secret put DEMO_API_KEY --env demo`.
-- Hai lỗ hổng chi phí chưa vá ở Worker (opus review 2026-12-01): `GET/DELETE /v1/demo/document/{id}` không bị rate limit (chỉ khó đoán id), và hạn mức ngày có thể vượt tối đa `DEMO_MAX_OCR_PAGES` mỗi job vì trang quét được tính sau khi job được nhận.
+- Đã vá 2026-12-01: rate limit tuyến job (D1, 120/phút/IP), giới hạn 6 lượt/phút/IP bằng bộ đếm D1 (binding Rate Limiting của Cloudflare KHÔNG chặn trong phép đo burst 12 request nên không dựa vào nó), hạn mức ngày giữ chặt (huỷ job và hoàn khi vượt). Còn hở: Worker timeout sau khi gateway đã nhận job thì chỉ tính một lượt.
 - Luồng job riêng tư R2 + Queue không có consumer, không deploy (R2 chưa bật).
 
 ## Deploy lại
@@ -88,4 +88,27 @@ Test live: gọi `GET /v1/demo/status` trước để đánh thức GPU, rồi `
 4. Gắn cờ nghi ngờ cho tên có dấu (ví dụ chạy lại bằng model API khi cần) để giảm lỗi dấu im lặng.
 5. Lưu job đọc tài liệu ngoài bộ nhớ nếu cần tài liệu dài hoặc chịu khởi động lại.
 6. Thử trên điện thoại thật.
-7. Vá hai lỗ hổng chi phí ở Worker (rate limit cho tuyến job, giữ trước `max_ocr_pages` trong hạn mức).
+7. (Tuỳ chọn) Đo thật engine OCR nhanh hơn trên GPU/CPU rẻ nếu cần tránh Ollama: xem 'Khảo sát engine OCR' bên dưới.
+
+## Kiểm tra Python và PDF thật (uv)
+
+Ngày 2026-12-01 (dùng `uv`, venv nằm ngoài repo).
+
+- Test Python: `uv run --no-project --with pytest --with pydantic --with jsonschema -- pytest -q -p no:cacheprovider eval modal scripts tests` -> 71 passed (eval/modal/scripts 60, tests/*.py 11). `scripts/validate_all.sh` tự dùng lệnh này khi `python3` không import được pytest/pydantic/jsonschema; không có cả hai thì SKIPPED (không tính là PASS).
+- Lỗi test đã sửa: `scripts/smoke_local.sh` kill subshell lấy mẫu VRAM nhưng để mồ côi tiến trình `sleep 1` con (tối đa 1 s), làm `test_multi_gpu_sampler_reports_peak_and_child_exits_after_request` fail lúc có lúc không. Đã thêm `stop_sampler` kill cả con; 5 lần chạy liên tiếp đều qua.
+- PDF thật (PyMuPDF trong venv uv, font DejaVuSans): PDF 5 trang gồm hoá đơn tiếng Việt có dấu + bảng kẻ, trang số thường, trang text rác, trang chỉ ảnh (invoice-01.png), trang U+FFFD. `pdf_inspect.py`: trang 1-2 `usable=true`, giữ nguyên văn có dấu (tên NCC, MST, dòng hàng, tổng `3.932.500 đồng`); trang rác/ảnh `usable=false`. `render_pdf.py` ra PNG 1448x2048 (cạnh dài 2048); trang 9 hoặc 0 -> exit 2 "page N is outside 1..5"; file không phải PDF -> exit 2.
+- Gateway thật (release, PORT=18080, VLM_MODEL=x OCR_MODEL=x GATEWAY_WARMUP=0, `python3` = venv): POST /v1/documents với PDF 2 trang số -> 202, 0 trang OCR, progress `done`, result `source=text_layer` khớp từng ký tự với `pdf_inspect`. Với PDF trộn, `max_ocr_pages=1` -> 413 `too_many_pages`. Chưa chạy OCR thật (không dùng GPU/Ollama).
+- Đã sửa sau đó: trang có text layer chỉ là một ký tự lặp lại (glyph thiếu, ví dụ U+14FC) giờ bị loại (`MIN_DISTINCT_CHARS = 5`); kiểm lại bằng PyMuPDF thật: trang 5 của PDF thử (49 ký tự cùng một glyph) -> `usable=false`, hai trang chữ thật vẫn đúng. Còn lại: `import fitz` in FutureWarning ra stderr (vô hại).
+
+## Khảo sát engine OCR (2026-12-01, chỉ đo, không tích hợp)
+
+20 ảnh test, CPU 16 nhân, so với glm-ocr (GPU, 3.1 s/trang; mã số thuế 14/14, tổng 20/20, ngày 20/20, tên 17/20 bỏ dấu):
+
+| Engine | s/trang | MST | Tổng | Ngày | Tên ≥80% bỏ dấu | Tên ≥80% giữ dấu |
+|---|---|---|---|---|---|---|
+| rapidocr-onnxruntime (model zh/en có sẵn) | 2.8 | 14/14 | 20/20 | 20/20 | 18/20 | 0/20 |
+| rapidocr 3.10 + rec latin PP-OCRv5 | 2.7 | 14/14 | 20/20 | 8/20 (20/20 nếu nới regex) | 17/20 | 2/20 |
+| easyocr `vi` | 11.8 | 14/14 | 19/20 | 16/20 | 20/20 | 19/20 |
+| paddleocr `vi` | 19.9 | 14/14 | 20/20 | 20/20 | 13/20 | 2/20 |
+
+Kết luận: không engine nào thay được glm-ocr cho chữ có dấu; chỉ easyocr giữ dấu (19/20) nhưng chậm gấp ~4 và sai ngày/tổng. rapidocr đọc số tốt (MST, tổng, ngày) trong 2.7 s CPU nên chỉ đáng làm vòng sàng nhanh (đủ MST/tổng/ngày thì khỏi gọi glm-ocr), nhưng tiết kiệm thời gian nhỏ vì glm-ocr đã ~3 s/trang trên GPU. Dữ liệu sạch và tổng hợp, ảnh nhiễu có thể kém hơn. Tesseract không có trên máy (chưa đo); VietOCR chưa thử. Số liệu thô: scratchpad của phiên (có thể đã bị dọn).

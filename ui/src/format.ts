@@ -99,6 +99,10 @@ export function describeWarning(warning: string): string {
   if (corroborated) {
     return `${FIELD_LABELS[corroborated[1]] ?? corroborated[1]}: không khớp với OCR`;
   }
+  const diacritics = /^(\w+) diacritics differ from OCR text$/.exec(warning);
+  if (diacritics) {
+    return `${FIELD_LABELS[diacritics[1]] ?? diacritics[1]}: dấu khác với OCR, hãy đối chiếu với tài liệu`;
+  }
   const invalid = /^invalid (\w+)$/.exec(warning);
   if (invalid) {
     return `${FIELD_LABELS[invalid[1]] ?? invalid[1]}: giá trị không hợp lệ`;

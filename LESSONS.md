@@ -15,6 +15,9 @@ Mỗi mục: ngày, chuyện gì xảy ra, vì sao, lần sau làm gì.
 - 2026-12-01 — Điều khiển Chromium thật qua CDP chạy 11/11 bước, 0 lỗi console. Lần sau: kiểm UI bằng đường người dùng thật.
 - 2026-12-01 — Điều phối subagent song song theo model (sonnet viết docs, haiku rà chữ cũ, opus rà lỗi/bảo mật code mới): opus tìm ra 12 vấn đề thật, gồm 2 lỗi mức cao (kho job đầy chặn tính năng 30 phút; job tài liệu chiếm GPU của request tương tác) mà test của mình không bắt. Lần sau: luôn cho một lượt review đối kháng chạy sau khi tính năng xong và trước khi deploy.
 
+- 2026-12-01 — Cờ lỗi dấu tên (`supplier_name diacritics differ from OCR text`, cảnh báo nhẹ, không ép đọc lại): trên bản công khai receipt-06 giờ hiện cờ cho "BÃY" mà trước đó im lặng. Lần sau: lỗi im lặng biết trước thì thêm tín hiệu cảnh báo rẻ thay vì chờ model tốt hơn.
+- 2026-12-01 — Phân công subagent theo model lần hai (sonnet vá Worker, sonnet sửa PDF/cancel, opus thiết kế cờ dấu, sonnet chạy Python/PDF thật bằng uv, sonnet khảo sát OCR): cả 5 xong, tôi tích hợp và kiểm lại; subagent PDF thật tìm ra một lỗi helper (trang một ký tự lặp bị coi là có chữ).
+
 ## FAILURE
 
 - 2026-11-30 — `keep_alive: "-1"` bị Ollama từ chối (HTTP 400). Lần sau: dùng số hoặc chuỗi có đơn vị (`"-1m"`); gateway có `normalize_keep_alive`.
@@ -33,6 +36,9 @@ Mỗi mục: ngày, chuyện gì xảy ra, vì sao, lần sau làm gì.
 
 - 2026-12-01 — Sửa thật cho vụ nhường GPU: cờ "có request đang chờ" (job nghỉ trước mỗi trang) + request chờ tối đa 20 s khi có job đang chạy. Đo lại trên bản công khai: request chen ngang giữa job 29 trang giờ chạy được (14.8 s gồm chờ), job vẫn xong đủ 29 trang trong 84.4 s. Lần sau: sửa theo phép đo có cạnh tranh, rồi đo lại đúng kịch bản đó.
 
+- 2026-12-01 — Binding Rate Limiting của Cloudflare KHÔNG chặn: burst 12 request song song tới `/v1/demo/analyze` (giới hạn 6/phút) không có cái nào bị 429, và 300 request song song tới tuyến job (giới hạn 120/phút) cũng không. Giới hạn đó đã "hoạt động" trên giấy từ đầu mà không ai đo. Đã thay bằng bộ đếm D1 theo IP-theo-phút (đo lại: 12 burst -> 6 qua, 6 bị 429; 300 poll -> 118 qua, 180 bị 429). Lần sau: mọi giới hạn phải được kiểm bằng burst thật trước khi tin.
+- 2026-12-01 — Thư mục scratchpad bị dọn lần thứ hai giữa phiên (mất script test, PDF thử, file key). Lần sau: script/test đáng giữ phải nằm trong repo (hoặc thư mục bền), không để scratchpad.
+
 ## WARNING
 
 - Hai model cùng thường trú phụ thuộc thứ tự nạp (VLM trước, rồi OCR) và `OLLAMA_MAX_LOADED_MODELS=2`; preflight VRAM phải biết model của mình đã nằm sẵn (2026-11-30).
@@ -43,5 +49,5 @@ Mỗi mục: ngày, chuyện gì xảy ra, vì sao, lần sau làm gì.
 - Job lưu trong bộ nhớ biến mất khi container khởi động lại (2026-12-01).
 - Chrome extension miễn phí có thể mất kết nối; giữ đường chạy headless dự phòng. Chromium của Playwright thiếu thư viện hệ thống (libnspr4); dùng Chromium snap (2026-12-01).
 - Trạng thái đồng ý trong UI được giữ giữa các lần chạy (chủ ý) (2026-12-01).
-- Tuyến theo dõi job ở Worker chưa có rate limit và hạn mức ngày có thể vượt tối đa `DEMO_MAX_OCR_PAGES` mỗi job; chưa vá (2026-12-01).
+- (Đã vá 2026-12-01: rate limit tuyến job và hạn mức ngày; xem mục FAILURE về binding Rate Limiting.)
 - Gateway nên `.no_proxy()` cho client gọi model từ xa: biến proxy trong môi trường sẽ làm guard IP kiểm tra proxy thay vì đích (đã vá 2026-12-01).

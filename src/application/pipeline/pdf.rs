@@ -1,9 +1,10 @@
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Deserialize;
 
@@ -32,6 +33,41 @@ pub enum PdfError {
     Timeout,
     #[error("PyMuPDF helper output exceeds {0} bytes")]
     OutputTooLarge(u64),
+    #[error("PyMuPDF helper cancelled")]
+    Cancelled,
+}
+
+/// How often a waiting helper checks its cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+type Captured = io::Result<(Vec<u8>, usize)>;
+
+/// Waits for a reader thread until `deadline`, killing nothing itself.
+fn wait_for(
+    receiver: &Receiver<Captured>,
+    deadline: Instant,
+    cancel: Option<&AtomicBool>,
+    what: &str,
+) -> Result<(Vec<u8>, usize), PdfError> {
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(PdfError::Cancelled);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(PdfError::Timeout);
+        }
+        match receiver.recv_timeout((deadline - now).min(CANCEL_POLL)) {
+            Ok(Ok(value)) => return Ok(value),
+            Ok(Err(error)) => return Err(PdfError::HelperFailed(error.to_string())),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(PdfError::HelperFailed(format!(
+                    "helper {what} reader stopped"
+                )));
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +158,20 @@ pub fn run_helper_bytes_limited(
     timeout: Duration,
     max_output: u64,
 ) -> Result<Vec<u8>, PdfError> {
+    run_helper_bytes_cancellable(command, timeout, max_output, None)
+}
+
+/// As [`run_helper_bytes_limited`]; when `cancel` becomes true the child is killed
+/// within ~50 ms and `PdfError::Cancelled` is returned.
+pub fn run_helper_bytes_cancellable(
+    command: &mut Command,
+    timeout: Duration,
+    max_output: u64,
+    cancel: Option<&AtomicBool>,
+) -> Result<Vec<u8>, PdfError> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return Err(PdfError::Cancelled);
+    }
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -141,33 +191,11 @@ pub fn run_helper_bytes_limited(
     let stdout_thread = thread::spawn(move || read_bounded(stdout, stdout_tx, max_output));
     let stderr_thread =
         thread::spawn(move || read_bounded(stderr, stderr_tx, MAX_HELPER_OUTPUT_BYTES));
+    let deadline = Instant::now() + timeout;
 
-    let (stdout_bytes, stdout_count) = match stdout_rx.recv_timeout(timeout) {
-        Ok(Ok(value)) => value,
-        Ok(Err(error)) => {
-            return Err(abort(
-                &mut child,
-                stdout_thread,
-                stderr_thread,
-                PdfError::HelperFailed(error.to_string()),
-            ));
-        }
-        Err(RecvTimeoutError::Timeout) => {
-            return Err(abort(
-                &mut child,
-                stdout_thread,
-                stderr_thread,
-                PdfError::Timeout,
-            ));
-        }
-        Err(RecvTimeoutError::Disconnected) => {
-            return Err(abort(
-                &mut child,
-                stdout_thread,
-                stderr_thread,
-                PdfError::HelperFailed("helper stdout reader stopped".to_owned()),
-            ));
-        }
+    let (stdout_bytes, stdout_count) = match wait_for(&stdout_rx, deadline, cancel, "stdout") {
+        Ok(value) => value,
+        Err(error) => return Err(abort(&mut child, stdout_thread, stderr_thread, error)),
     };
     if stdout_count as u64 > max_output {
         return Err(abort(
@@ -178,32 +206,9 @@ pub fn run_helper_bytes_limited(
         ));
     }
 
-    let (stderr_bytes, stderr_count) = match stderr_rx.recv_timeout(timeout) {
-        Ok(Ok(value)) => value,
-        Ok(Err(error)) => {
-            return Err(abort(
-                &mut child,
-                stdout_thread,
-                stderr_thread,
-                PdfError::HelperFailed(error.to_string()),
-            ));
-        }
-        Err(RecvTimeoutError::Timeout) => {
-            return Err(abort(
-                &mut child,
-                stdout_thread,
-                stderr_thread,
-                PdfError::Timeout,
-            ));
-        }
-        Err(RecvTimeoutError::Disconnected) => {
-            return Err(abort(
-                &mut child,
-                stdout_thread,
-                stderr_thread,
-                PdfError::HelperFailed("helper stderr reader stopped".to_owned()),
-            ));
-        }
+    let (stderr_bytes, stderr_count) = match wait_for(&stderr_rx, deadline, cancel, "stderr") {
+        Ok(value) => value,
+        Err(error) => return Err(abort(&mut child, stdout_thread, stderr_thread, error)),
     };
     if stderr_count as u64 > MAX_HELPER_OUTPUT_BYTES {
         return Err(abort(
@@ -300,7 +305,11 @@ pub struct PdfFile {
 impl PdfFile {
     pub fn create(pdf: &[u8]) -> Result<Self, PdfError> {
         let path = std::env::temp_dir().join(format!("va-{}.pdf", uuid::Uuid::new_v4()));
-        std::fs::write(&path, pdf).map_err(PdfError::Spawn)?;
+        if let Err(error) = std::fs::write(&path, pdf) {
+            // A failed write (disk full) can leave a partial file behind.
+            let _ = std::fs::remove_file(&path);
+            return Err(PdfError::Spawn(error));
+        }
         Ok(Self { path })
     }
 
@@ -322,6 +331,15 @@ impl PdfFile {
 
     /// Render `page` (1-based) to PNG.
     pub fn render(&self, page: u32) -> Result<RenderedPage, PdfError> {
+        self.render_cancellable(page, None)
+    }
+
+    /// As [`Self::render`]; setting `cancel` kills the helper process promptly.
+    pub fn render_cancellable(
+        &self,
+        page: u32,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<RenderedPage, PdfError> {
         use base64::Engine as _;
 
         let mut command = Command::new(PYTHON);
@@ -331,9 +349,13 @@ impl PdfFile {
             .arg(&self.path)
             .arg("--page")
             .arg(page.to_string());
-        let parsed: RenderOutput =
-            serde_json::from_slice(&run_helper_bytes(&mut command, RENDER_TIMEOUT)?)
-                .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+        let parsed: RenderOutput = serde_json::from_slice(&run_helper_bytes_cancellable(
+            &mut command,
+            RENDER_TIMEOUT,
+            MAX_HELPER_OUTPUT_BYTES,
+            cancel,
+        )?)
+        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
         let png = base64::engine::general_purpose::STANDARD
             .decode(parsed.png_base64)
             .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
@@ -353,4 +375,98 @@ impl Drop for PdfFile {
 /// Renders `page` (1-based) of a PDF to PNG in a bounded helper process.
 pub fn render_page(pdf: &[u8], page: u32) -> Result<RenderedPage, PdfError> {
     PdfFile::create(pdf)?.render(page)
+}
+
+/// Temp PDFs older than this are leftovers of a crashed process.
+pub const STALE_TEMP_AGE: Duration = Duration::from_secs(60 * 60);
+
+/// Removes `va-*.pdf` files in `dir` last modified more than `max_age` ago.
+pub fn sweep_stale_temp_files_in(dir: &Path, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with("va-") && name.ends_with(".pdf")) {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .ok()
+            .filter(|meta| meta.is_file())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > max_age);
+        if stale && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Startup sweep of the system temp dir; returns how many files were removed.
+pub fn sweep_stale_temp_files() -> usize {
+    sweep_stale_temp_files_in(&std::env::temp_dir(), STALE_TEMP_AGE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_removes_only_old_va_pdfs() {
+        let dir = std::env::temp_dir().join(format!("va-sweep-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let old = dir.join("va-old.pdf");
+        let fresh = dir.join("va-fresh.pdf");
+        let other = dir.join("keep-old.pdf");
+        for path in [&old, &fresh, &other] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let long_ago = SystemTime::now() - Duration::from_secs(2 * 3600);
+        for path in [&old, &other] {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(long_ago)
+                .unwrap();
+        }
+        assert_eq!(sweep_stale_temp_files_in(&dir, STALE_TEMP_AGE), 1);
+        assert!(!old.exists() && fresh.exists() && other.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancel_kills_a_running_helper_promptly() {
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&cancel);
+        let setter = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let started = Instant::now();
+        let result = run_helper_bytes_cancellable(
+            &mut command,
+            Duration::from_secs(30),
+            MAX_HELPER_OUTPUT_BYTES,
+            Some(&cancel),
+        );
+        setter.join().unwrap();
+        assert!(matches!(result, Err(PdfError::Cancelled)));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn helper_deadline_still_applies() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let result = run_helper_bytes(&mut command, Duration::from_millis(200));
+        assert!(matches!(result, Err(PdfError::Timeout)));
+    }
 }

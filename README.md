@@ -256,7 +256,7 @@ URL: https://vision-assistant-demo.khackho01125.workers.dev
   trong image. Gateway bắt buộc bearer token; chỉ Worker giữ token (secret
   `DEMO_GATEWAY_TOKEN`), trình duyệt không bao giờ thấy.
 - **Giới hạn chi phí:** tối đa 1 container GPU (`max_containers=1`), tự tắt sau
-  2 phút rảnh; 6 lượt/phút mỗi IP (Rate Limiting binding); 300 lượt/ngày toàn cục
+  2 phút rảnh; 6 lượt/phút mỗi IP và 120 lần theo dõi job/phút mỗi IP (bộ đếm D1; binding Rate Limiting của Cloudflare không chặn trong phép đo nên không dựa vào nó); 300 lượt/ngày toàn cục
   (bảng `demo_usage` trong D1). GPU: L4 → A10G → T4, cái nào còn chỗ.
 - **Khởi động:** mở tab demo gọi `GET /v1/demo/status` để đánh thức GPU; UI báo
   “GPU đang khởi động” và hỏi lại mỗi 5 s.
@@ -516,8 +516,11 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
 ## Hạn chế đã biết
 
 - **Chỉ có smoke dataset tổng hợp:** chưa có bộ chứng từ thật có nhãn, nên chưa tuyên bố chất lượng trên dữ liệu thật.
-- **Dấu tiếng Việt trong tên:** lỗi còn lại duy nhất của gemma4 trên bộ smoke; OCR
-  verify không bắt được loại lỗi này. Người dùng cần nhìn lại tên nhà cung cấp.
+- **Dấu tiếng Việt trong tên:** lỗi còn lại duy nhất của gemma4 trên bộ smoke. Nay có
+  cảnh báo nhẹ `supplier_name diacritics differ from OCR text` khi tên model đọc và OCR
+  chỉ khác nhau ở dấu (không ép đọc lại; đo thật: receipt-06 "BÃY" được gắn cờ). Vẫn
+  bỏ sót khi OCR cũng bỏ dấu, và có thể cảnh báo nhầm khi OCR đọc sai dấu của tên đúng.
+  Người dùng vẫn cần nhìn lại tên nhà cung cấp.
 - **`verify` cần hai model cùng thường trú:** vừa khít 7.8 GB / 8 GB. Nếu GPU dùng chung
   (phải đặt `OLLAMA_MAX_LOADED_MODELS=1`), mỗi request verify đổi model và p50 tăng
   lên 14.5 s. Ảnh bị gắn cờ tốn thêm một lượt suy luận (~19–28 s tổng).

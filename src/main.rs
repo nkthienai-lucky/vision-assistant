@@ -149,6 +149,7 @@ const VLM_TIMEOUT_SECS: u64 = 420;
 async fn main() {
     let config = Config::from_env();
     init_logging(&config.log_level).expect("failed to install the log subscriber");
+    vision_assistant::application::pipeline::pdf::sweep_stale_temp_files();
 
     if let Some(reason) = config.exposure_error() {
         panic!("refusing to start: {reason}");

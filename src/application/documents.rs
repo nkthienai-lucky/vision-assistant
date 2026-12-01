@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use crate::application::gpu_scheduler::{GpuScheduler, SchedulerError};
 use crate::application::pipeline::extraction::ExtractionPipeline;
-use crate::application::pipeline::pdf::{PageText, PdfFile};
+use crate::application::pipeline::pdf::{PageText, PdfError, PdfFile};
 use crate::domain::ports::{OcrRecognizer, VisionProvider};
 
 /// Finished jobs stay readable this long.
@@ -32,6 +32,11 @@ const MAX_CONSECUTIVE_FAILURES: u32 = 3;
 /// (bounded, so a stuck counter can never stall a job for long).
 const MAX_YIELD: Duration = Duration::from_secs(20);
 const YIELD_POLL: Duration = Duration::from_millis(100);
+/// Whole-job bound: a running job can never hold a slot longer than this.
+pub const JOB_TIMEOUT: Duration = Duration::from_secs(40 * 60);
+/// A job whose pages stop completing for this long is failed.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const WATCHDOG_POLL: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -81,6 +86,7 @@ struct Inner {
     results: Vec<PageResult>,
     ocr_done: usize,
     finished: Option<Instant>,
+    last_progress: Instant,
     error: Option<String>,
 }
 
@@ -90,7 +96,7 @@ pub struct Job {
     pages_total: usize,
     text_layer_pages: usize,
     ocr_pages: usize,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     inner: Mutex<Inner>,
 }
 
@@ -148,6 +154,7 @@ impl Job {
         if page.source == PageSource::Ocr || page.source == PageSource::Failed {
             inner.ocr_done += 1;
         }
+        inner.last_progress = Instant::now();
         inner.results.push(page);
     }
 
@@ -157,6 +164,9 @@ impl Job {
             inner.status = JobStatus::Failed;
             inner.error = Some(code.to_owned());
             inner.finished = Some(Instant::now());
+            drop(inner);
+            // Stop any helper process still rendering for this job.
+            self.cancel.store(true, Ordering::Relaxed);
         }
     }
 
@@ -166,9 +176,33 @@ impl Job {
 
     fn finish(&self, status: JobStatus, error: Option<String>) {
         let mut inner = self.lock();
+        // A job already failed (e.g. by the watchdog) keeps its first outcome.
+        if inner.status != JobStatus::Running {
+            return;
+        }
         inner.status = status;
         inner.error = error;
         inner.finished = Some(Instant::now());
+        drop(inner);
+        // Stop any prefetched render still running for this job.
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Why the watchdog should fail this job now, if it should.
+    fn watchdog_reason(
+        &self,
+        job_timeout: Duration,
+        stall_timeout: Duration,
+    ) -> Option<&'static str> {
+        let inner = self.lock();
+        if inner.status != JobStatus::Running {
+            return None;
+        }
+        if self.started.elapsed() >= job_timeout || inner.last_progress.elapsed() >= stall_timeout {
+            Some("job_timeout")
+        } else {
+            None
+        }
     }
 }
 
@@ -275,12 +309,13 @@ impl DocumentStore {
             pages_total: selected.len(),
             text_layer_pages,
             ocr_pages: selected.len() - text_layer_pages,
-            cancel: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
             inner: Mutex::new(Inner {
                 status: JobStatus::Running,
                 results,
                 ocr_done: 0,
                 finished: None,
+                last_progress: now,
                 error: None,
             }),
         });
@@ -300,12 +335,16 @@ pub fn scan_pages(pages: &[PageText], first: u32, last: u32) -> Vec<u32> {
 
 type Render = tokio::task::JoinHandle<Result<Vec<u8>, String>>;
 
-fn render(pdf: &Arc<PdfFile>, page: u32) -> Render {
+fn render(pdf: &Arc<PdfFile>, cancel: &Arc<AtomicBool>, page: u32) -> Render {
     let pdf = Arc::clone(pdf);
+    let cancel = Arc::clone(cancel);
     tokio::task::spawn_blocking(move || {
-        pdf.render(page)
+        pdf.render_cancellable(page, Some(&cancel))
             .map(|rendered| rendered.png)
             .map_err(|error| {
+                if matches!(error, PdfError::Cancelled) {
+                    return "cancelled".to_owned();
+                }
                 tracing::warn!(error = %error, "page render failed");
                 if error.is_renderer_missing() {
                     "internal_error".to_owned()
@@ -316,7 +355,20 @@ fn render(pdf: &Arc<PdfFile>, page: u32) -> Render {
     })
 }
 
+/// Fails the job with `job_timeout` once it overruns or stops making progress.
+async fn watchdog(job: &Job, job_timeout: Duration, stall_timeout: Duration, poll: Duration) {
+    loop {
+        tokio::time::sleep(poll).await;
+        if let Some(code) = job.watchdog_reason(job_timeout, stall_timeout) {
+            tracing::error!(job = %job.id, "document job exceeded its time bounds");
+            job.fail(code);
+            return;
+        }
+    }
+}
+
 /// Read every scanned page; the next page renders while the current one is OCR'd.
+/// A watchdog fails the job if it overruns [`JOB_TIMEOUT`] or stalls for [`STALL_TIMEOUT`].
 pub async fn run<O, V>(
     job: Arc<Job>,
     pdf: Arc<PdfFile>,
@@ -328,8 +380,35 @@ pub async fn run<O, V>(
     O: OcrRecognizer + 'static,
     V: VisionProvider + 'static,
 {
+    let reading = read_pages(
+        Arc::clone(&job),
+        pdf,
+        scans,
+        pipeline,
+        scheduler,
+        interactive_waiting,
+    );
+    tokio::select! {
+        () = reading => {}
+        () = watchdog(&job, JOB_TIMEOUT, STALL_TIMEOUT, WATCHDOG_POLL) => {}
+    }
+}
+
+async fn read_pages<O, V>(
+    job: Arc<Job>,
+    pdf: Arc<PdfFile>,
+    scans: Vec<u32>,
+    pipeline: Arc<ExtractionPipeline<O, V>>,
+    scheduler: Arc<GpuScheduler>,
+    interactive_waiting: Arc<AtomicUsize>,
+) where
+    O: OcrRecognizer + 'static,
+    V: VisionProvider + 'static,
+{
     let mut upcoming = scans.iter().copied();
-    let mut current = upcoming.next().map(|page| (page, render(&pdf, page)));
+    let mut current = upcoming
+        .next()
+        .map(|page| (page, render(&pdf, &job.cancel, page)));
     let mut failures = 0u32;
     while let Some((page, rendering)) = current.take() {
         if job.cancelled() {
@@ -337,7 +416,9 @@ pub async fn run<O, V>(
             job.finish(JobStatus::Cancelled, None);
             return;
         }
-        current = upcoming.next().map(|next| (next, render(&pdf, next)));
+        current = upcoming
+            .next()
+            .map(|next| (next, render(&pdf, &job.cancel, next)));
         let outcome = match rendering.await {
             Ok(Ok(png)) => ocr_page(&job, &pipeline, &scheduler, &interactive_waiting, png).await,
             Ok(Err(code)) => Err(code),
@@ -471,6 +552,57 @@ mod tests {
         }
         assert!(!store.has_capacity());
         assert_eq!(store.start(&pages, 1, 1).err(), Some(StartError::Busy));
+    }
+
+    #[tokio::test]
+    async fn watchdog_fails_a_stalled_job_and_frees_its_slot() {
+        let store = DocumentStore::default();
+        let job = store.start(&[text_page(1)], 1, 1).unwrap();
+        // Manually Running with no progress: stall bound trips.
+        watchdog(
+            &job,
+            Duration::from_secs(60),
+            Duration::from_millis(30),
+            Duration::from_millis(10),
+        )
+        .await;
+        let progress = job.progress();
+        assert_eq!(progress.status, JobStatus::Failed);
+        assert_eq!(progress.error.as_deref(), Some("job_timeout"));
+        assert!(job.cancelled(), "helper processes are told to stop");
+        assert_eq!(store.running_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn watchdog_honours_the_whole_job_bound_despite_progress() {
+        let store = DocumentStore::default();
+        let job = store.start(&[text_page(1)], 1, 1).unwrap();
+        watchdog(
+            &job,
+            Duration::from_millis(30),
+            Duration::from_secs(60),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert_eq!(job.progress().error.as_deref(), Some("job_timeout"));
+    }
+
+    #[test]
+    fn finishing_never_overwrites_a_failed_job() {
+        let store = DocumentStore::default();
+        let job = store.start(&[text_page(1)], 1, 1).unwrap();
+        job.fail("job_timeout");
+        job.finish_done();
+        assert_eq!(job.progress().status, JobStatus::Failed);
+    }
+
+    #[test]
+    fn a_finished_job_signals_cancel_to_stop_prefetched_renders() {
+        let store = DocumentStore::default();
+        let job = store.start(&[text_page(1)], 1, 1).unwrap();
+        assert!(!job.cancelled());
+        job.finish(JobStatus::Cancelled, None);
+        assert!(job.cancelled());
     }
 
     #[test]

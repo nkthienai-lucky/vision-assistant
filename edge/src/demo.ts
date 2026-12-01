@@ -11,9 +11,12 @@ import type { Env } from "./types";
  *
  * Whole PDFs: POST /v1/demo/document starts a gateway job (text layer free, scanned
  * pages OCR'd, capped by DEMO_MAX_OCR_PAGES and charged to the daily budget); the
- * client polls GET /v1/demo/document/{id}. Known gaps: polling is not rate limited,
- * and the page charge is added after the job is accepted, so the daily cap can be
- * overrun by up to DEMO_MAX_OCR_PAGES per job.
+ * client polls GET /v1/demo/document/{id}. Polling has its own per-IP limiter
+ * (DEMO_POLL_LIMITER). The scanned-page charge is capped atomically after the
+ * gateway accepts the job; a job that would overrun the daily cap is cancelled.
+ * Known gap: if the start request times out or the connection drops after the
+ * gateway began the job, the Worker never learns ocr_pages, so only the one run
+ * already charged is counted (the job may still use up to DEMO_MAX_OCR_PAGES).
  */
 export interface DemoSample {
   id: string;
@@ -221,6 +224,30 @@ async function withinBudget(env: Env, key: string, cap: number): Promise<boolean
   return (row?.count ?? cap + 1) <= cap;
 }
 
+const RUNS_PER_MINUTE = 6;
+const POLLS_PER_MINUTE = 120;
+
+/**
+ * Deterministic per-IP, per-minute counter in D1. The Rate Limiting binding is
+ * eventually consistent and per location: a 12-request burst measured on the
+ * deployed Worker was not limited at all, so the limits that protect the GPU and
+ * the API credit are enforced here as well. Rows are cleaned up opportunistically.
+ */
+async function withinIpLimit(env: Env, request: Request, scope: string, perMinute: number): Promise<boolean> {
+  const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const minute = new Date().toISOString().slice(0, 16);
+  const key = `rl|${minute}|${scope}|${ip}`;
+  const allowed = await withinBudget(env, key, perMinute);
+  if (Math.random() < 0.02) {
+    const cutoff = new Date(Date.now() - 10 * 60_000).toISOString().slice(0, 16);
+    await env.DB.prepare("DELETE FROM demo_usage WHERE day LIKE 'rl|%' AND day < ?")
+      .bind(`rl|${cutoff}`)
+      .run()
+      .catch(() => undefined);
+  }
+  return allowed;
+}
+
 function dailyCap(raw: string | undefined, fallback: number): number {
   const limit = Number.parseInt(raw ?? "", 10);
   return Number.isSafeInteger(limit) && limit > 0 ? limit : fallback;
@@ -273,6 +300,9 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
     const key = request.headers.get("cf-connecting-ip") ?? "unknown";
     const { success } = await env.DEMO_RATE_LIMITER.limit({ key });
     if (!success) return json({ error: "rate_limited", retry_after: 60 }, 429);
+  }
+  if (!(await withinIpLimit(env, request, "run", RUNS_PER_MINUTE))) {
+    return json({ error: "rate_limited", retry_after: 60 }, 429);
   }
   const day = new Date().toISOString().slice(0, 10);
   if (!(await withinBudget(env, day, dailyCap(env.DEMO_DAILY_LIMIT, DEFAULT_DAILY_LIMIT)))) {
@@ -365,14 +395,37 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
   });
 }
 
-/** Adds `count` runs to a day's tally without a cap check (work already accepted). */
-async function addUsage(env: Env, key: string, count: number): Promise<void> {
-  if (count <= 0) return;
-  await env.DB.prepare(
-    "INSERT INTO demo_usage (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + ?",
+/** Adds `count` runs to a day's tally and returns the new total (atomic). */
+async function addUsage(env: Env, key: string, count: number): Promise<number> {
+  const row = await env.DB.prepare(
+    "INSERT INTO demo_usage (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + ? RETURNING count",
   )
     .bind(key, count, count)
-    .run();
+    .first<{ count: number }>();
+  return row?.count ?? Number.MAX_SAFE_INTEGER;
+}
+
+/** Gives back `count` runs (a job that was cancelled before it used the GPU). */
+async function refundUsage(env: Env, key: string, count: number): Promise<void> {
+  if (count <= 0) return;
+  await env.DB.prepare("UPDATE demo_usage SET count = MAX(count - ?, 0) WHERE day = ?").bind(count, key).run();
+}
+
+/**
+ * Per-IP limiter for polling and cancelling document jobs. The UI polls every
+ * 1.5 s and fetches the pages when they change: at most 2 requests per tick, so
+ * 40 ticks/min = 80 requests/min worst case (the 3 s retry path is lighter).
+ * 120/min leaves headroom without letting a script hammer the GPU gateway.
+ */
+async function pollLimited(request: Request, env: Env): Promise<Response | null> {
+  if (env.DEMO_POLL_LIMITER) {
+    const key = request.headers.get("cf-connecting-ip") ?? "unknown";
+    const { success } = await env.DEMO_POLL_LIMITER.limit({ key });
+    if (!success) return json({ error: "rate_limited", retry_after: 30 }, 429);
+  }
+  return (await withinIpLimit(env, request, "poll", POLLS_PER_MINUTE))
+    ? null
+    : json({ error: "rate_limited", retry_after: 30 }, 429);
 }
 
 function page(value: unknown): number | undefined | "invalid" {
@@ -409,6 +462,9 @@ export async function demoDocumentStart(request: Request, env: Env): Promise<Res
     const { success } = await env.DEMO_RATE_LIMITER.limit({ key });
     if (!success) return json({ error: "rate_limited", retry_after: 60 }, 429);
   }
+  if (!(await withinIpLimit(env, request, "run", RUNS_PER_MINUTE))) {
+    return json({ error: "rate_limited", retry_after: 60 }, 429);
+  }
   const day = new Date().toISOString().slice(0, 10);
   if (!(await withinBudget(env, day, dailyCap(env.DEMO_DAILY_LIMIT, DEFAULT_DAILY_LIMIT)))) {
     return json({ error: "daily_limit_reached" }, 429);
@@ -444,8 +500,18 @@ export async function demoDocumentStart(request: Request, env: Env): Promise<Res
     }
     return json(out, upstream.status === 401 ? 502 : upstream.status);
   }
-  // Each scanned page costs a GPU run; charge them once the job is accepted.
-  if (typeof body.ocr_pages === "number") await addUsage(env, day, body.ocr_pages);
+  // Each scanned page costs a GPU run; charge them once the job is accepted,
+  // and cancel the job if that pushes the day past its cap.
+  const ocrPages = typeof body.ocr_pages === "number" && body.ocr_pages > 0 ? Math.floor(body.ocr_pages) : 0;
+  if (ocrPages > 0) {
+    const cap = dailyCap(env.DEMO_DAILY_LIMIT, DEFAULT_DAILY_LIMIT);
+    if ((await addUsage(env, day, ocrPages)) > cap) {
+      const cancelled = await cancelJob(env, body.job_id);
+      // Refund only when the job is really stopped; otherwise it keeps its charge.
+      if (cancelled) await refundUsage(env, day, ocrPages);
+      return json({ error: "daily_limit_reached" }, 429);
+    }
+  }
   return json(
     {
       job_id: body.job_id,
@@ -458,6 +524,20 @@ export async function demoDocumentStart(request: Request, env: Env): Promise<Res
   );
 }
 
+async function cancelJob(env: Env, jobId: unknown): Promise<boolean> {
+  if (typeof jobId !== "string" || !JOB_ID.test(jobId)) return false;
+  try {
+    const response = await fetch(gatewayUrl(env, `/v1/documents/${jobId}`), {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${env.DEMO_GATEWAY_TOKEN}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Progress, result or cancel of one document job; the gateway holds the state. */
 export async function demoDocumentJob(
   request: Request,
@@ -467,6 +547,8 @@ export async function demoDocumentJob(
 ): Promise<Response> {
   if (!demoConfigured(env)) return json({ error: "demo_unavailable" }, 503);
   if (!JOB_ID.test(id)) return json({ error: "job_not_found" }, 404);
+  const limited = await pollLimited(request, env);
+  if (limited) return limited;
   const suffix = view === "result" ? "/result" : "";
   const method = request.method === "DELETE" ? "DELETE" : "GET";
   let upstream: Response;

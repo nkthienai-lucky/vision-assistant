@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Full validation for the vision-assistant repo.
 #
+# Python tests command (what this script runs when pytest is not importable):
+#   uv run --no-project --with pytest --with pydantic --with jsonschema -- \
+#     pytest -q -p no:cacheprovider eval modal scripts tests
+#
 # Every step must pass. SKIPPED is explicitly not a pass: the script exits
 # non-zero if any step was skipped or failed.
 set -uo pipefail
@@ -52,18 +56,20 @@ else
   skip_step "cargo fmt/clippy/test" "cargo is not on PATH"
 fi
 
-# Python suites: modal inference contract and the eval harness.
-if has pytest; then
-  python_runner=(pytest)
-elif has uvx; then
-  python_runner=(uvx --from pytest --with pydantic pytest)
+# Python suites: modal inference contract, the eval harness and the scripts.
+# Uses the local pytest when python3 can import pytest+pydantic+jsonschema,
+# otherwise runs them through uv in an ephemeral environment (no repo .venv).
+if python3 -c 'import pytest, pydantic, jsonschema' >/dev/null 2>&1; then
+  python_runner=(python3 -m pytest)
+elif has uv; then
+  python_runner=(uv run --no-project --with pytest --with pydantic --with jsonschema -- pytest)
 else
   python_runner=()
 fi
 if [ ${#python_runner[@]} -gt 0 ]; then
-  run_step "pytest -q modal eval" "${python_runner[@]}" -q modal eval
+  run_step "pytest -q eval modal scripts tests" "${python_runner[@]}" -q -p no:cacheprovider eval modal scripts tests
 else
-  skip_step "pytest -q modal eval" "neither pytest nor uvx is installed"
+  skip_step "pytest -q eval modal scripts tests" "neither a python3 with pytest/pydantic/jsonschema nor uv is installed"
 fi
 
 # Edge Worker: tests + dry-run bundle.

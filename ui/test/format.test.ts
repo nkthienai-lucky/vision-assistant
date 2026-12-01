@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAmount, formatDate, reviewBadge } from "../src/format";
+import { describeWarning, flaggedFields, formatAmount, formatDate, reviewBadge } from "../src/format";
 
 describe("formatAmount", () => {
   it("formats VND amount", () => {
@@ -63,5 +63,13 @@ describe("reviewBadge", () => {
       label: "Đã đối chiếu OCR",
       tone: "ok",
     });
+  });
+});
+
+describe("diacritics warning", () => {
+  it("is shown in Vietnamese and marks the supplier row", () => {
+    const warning = "supplier_name diacritics differ from OCR text";
+    expect(describeWarning(warning)).toBe("Nhà cung cấp: dấu khác với OCR, hãy đối chiếu với tài liệu");
+    expect(flaggedFields([warning]).has("supplier_name")).toBe(true);
   });
 });

@@ -458,6 +458,60 @@ fn corroborate_critical_fields(
         *needs_review = true;
         warnings.extend(flags);
     }
+    // Soft warning only: it does not set `needs_review`, so it never triggers
+    // the reasoning re-read. glm-ocr is itself the weaker reader of marks
+    // (~40% WER on Vietnamese diacritics; on the smoke set it printed "CÕNG"
+    // for "CÔNG" and "HUNG" for "HƯNG" next to a correct gemma4 name), so OCR
+    // cannot prove the VLM wrong here, and flagging would turn correct names
+    // into review cases plus a second VLM pass. No stored per-fixture gateway
+    // outputs exist (no eval/results), so the hit / false-positive rate of
+    // this check on the smoke set is unmeasured. The warning still names the
+    // field, so the UI marks the supplier row and shows "Cần kiểm tra".
+    if let Some(name) = &document.supplier_name
+        && diacritics_differ(&haystack, &normalize_text(name))
+    {
+        warnings.push("supplier_name diacritics differ from OCR text".to_owned());
+    }
+}
+
+/// The name occurs in the OCR text with the same base letters word for word
+/// (diacritics and `đ` folded) but never with the same marks, and at least one
+/// differing OCR word carries marks of its own. Both inputs are
+/// `normalize_text` output (NFC, lowercase), so case and NFC/NFD differences
+/// never count. An OCR word printed without any marks is skipped: dropping
+/// marks is glm-ocr's common failure and says nothing about the VLM. Only an
+/// exact word-aligned run is compared; fuzzy (letter-swap) matches are left to
+/// `name_in_text`, since their marks cannot be attributed to one side.
+fn diacritics_differ(haystack: &str, name: &str) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(' ')
+            .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).to_owned())
+            .filter(|word| !word.is_empty())
+            .collect()
+    };
+    let target = words(name);
+    let text = words(haystack);
+    if target.is_empty() || text.len() < target.len() {
+        return false;
+    }
+    let target_folded: Vec<String> = target.iter().map(|word| strip_marks(word)).collect();
+    let text_folded: Vec<String> = text.iter().map(|word| strip_marks(word)).collect();
+    let mut differs = false;
+    for start in 0..=text.len() - target.len() {
+        let window = start..start + target.len();
+        if text_folded[window.clone()] != target_folded[..] {
+            continue;
+        }
+        if text[window.clone()] == target[..] {
+            return false;
+        }
+        differs |= text[window.clone()]
+            .iter()
+            .zip(&text_folded[window])
+            .zip(&target)
+            .any(|((ocr, ocr_folded), vlm)| ocr != vlm && ocr != ocr_folded);
+    }
+    differs
 }
 
 /// NFC, lowercase, markdown/table markup removed, whitespace collapsed. OCR

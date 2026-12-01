@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use support::fixtures::document_request;
+use unicode_normalization::UnicodeNormalization;
 use vision_assistant::application::pipeline::extraction::{ExtractionPipeline, TraceSink};
 use vision_assistant::application::pipeline::preprocess::Limits;
 use vision_assistant::domain::model::{AnalyzeRequest, ProviderKind, Verification};
@@ -304,4 +305,89 @@ async fn a_subtotal_the_ocr_does_not_show_is_flagged() {
         "{:?}",
         response.warnings
     );
+}
+
+const DIACRITIC_WARNING: &str = "supplier_name diacritics differ from OCR text";
+
+/// One fast pass with `name` from the VLM and `ocr_name` on the OCR's first line.
+async fn name_warnings(name: &str, ocr_name: &str) -> (bool, u8, Vec<String>) {
+    let mut doc = clean();
+    doc["supplier_name"] = json!(name);
+    let ocr = format!(
+        "{ocr_name}\nMã số thuế: 0101234567\nSố: 123\nNgày 14/05/2026\n\
+Tổng cộng tiền thanh toán: 1.250.000 VND"
+    );
+    let h = harness_with_ocr(vec![Ok(doc.clone()), Ok(doc)], &ocr);
+    let response = h.pipeline.run(verify_request()).await.unwrap();
+    (
+        response.needs_review,
+        response.vlm_passes,
+        response.warnings,
+    )
+}
+
+#[tokio::test]
+async fn a_pure_diacritic_mismatch_is_a_soft_warning() {
+    // gemma4 read "Hưng" as "HUNG"; OCR shows the mark.
+    let (needs_review, passes, warnings) =
+        name_warnings("CÔNG TY TNHH HUNG THỊNH", "Công ty TNHH Hưng Thịnh").await;
+
+    assert_eq!(warnings, vec![DIACRITIC_WARNING.to_owned()]);
+    assert!(!needs_review, "soft warning must not force review");
+    assert_eq!(passes, 1, "soft warning must not trigger the re-read");
+}
+
+#[tokio::test]
+async fn a_changed_mark_and_d_stroke_are_compared_after_nfc() {
+    // "Vân" -> "VĂN" with NFD OCR input, and "Đ" vs "D" (folded the same).
+    let ocr = "Cửa hàng Vân Đạt".nfd().collect::<String>();
+    let (_, _, warnings) = name_warnings("CỬA HÀNG VĂN ĐẠT", &ocr).await;
+    assert_eq!(warnings, vec![DIACRITIC_WARNING.to_owned()]);
+
+    let (_, _, warnings) = name_warnings("CỬA HÀNG VÂN DẠT", &ocr).await;
+    assert_eq!(warnings, vec![DIACRITIC_WARNING.to_owned()]);
+}
+
+#[tokio::test]
+async fn identical_names_are_not_warned_even_in_nfd() {
+    let ocr = "Cửa hàng Vân Đạt".nfd().collect::<String>();
+    let (needs_review, _, warnings) = name_warnings("Cửa hàng Vân Đạt", &ocr).await;
+    assert!(!needs_review);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn a_case_only_difference_is_not_warned() {
+    let (needs_review, _, warnings) =
+        name_warnings("CỬA HÀNG BẢY VÂN ĐẠT", "Cửa hàng Bảy Vân Đạt").await;
+    assert!(!needs_review);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn a_name_without_diacritics_is_not_warned() {
+    let (needs_review, _, warnings) =
+        name_warnings("ABC TRADING CO LTD", "abc trading co ltd").await;
+    assert!(!needs_review);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn ocr_that_dropped_the_marks_does_not_warn() {
+    // glm-ocr printed "HUNG" for a correct "HƯNG": no evidence against the VLM.
+    let (_, _, warnings) =
+        name_warnings("CÔNG TY TNHH HƯNG THỊNH", "CONG TY TNHH HUNG THINH").await;
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[tokio::test]
+async fn ocr_letter_swaps_are_still_tolerated_without_a_diacritic_warning() {
+    let (needs_review, passes, warnings) = name_warnings(
+        "CÔNG TY TNHH MTV KỸ THUẬT HƯNG THỊNH PHÁT",
+        "CÕNG TY TNHH MTV Kờ THUẾT HUNG THỊNH PHÁT",
+    )
+    .await;
+    assert!(!needs_review, "{warnings:?}");
+    assert_eq!(passes, 1);
+    assert!(warnings.is_empty(), "{warnings:?}");
 }

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Local smoke test against a running gateway + Ollama.
+# Scope: 3 single images only (invoice-01.png, invoice-09.jpg, receipt-01.png).
+# PDF input paths are NOT covered here; they are covered by the cargo tests
+# tests/pdf_input.rs and tests/documents.rs.
 # Posts three evaluation images and prints metadata only — never image bytes,
 # OCR text, or extracted field values.
 # Usage: VLM_MODEL=<configured model id> bash scripts/smoke_local.sh
@@ -20,10 +23,21 @@ if [[ -z "$expected_model" ]]; then
 fi
 
 tmp_dir="$(mktemp -d)"
+# Stop the VRAM sampler subshell AND its in-flight `sleep 1` child; killing only
+# the subshell would leave that sleep orphaned for up to a second.
+stop_sampler() {
+  local children
+  children="$(pgrep -P "$1" 2>/dev/null || true)"
+  kill "$1" 2>/dev/null || true
+  if [[ -n "$children" ]]; then
+    # shellcheck disable=SC2086
+    kill $children 2>/dev/null || true
+  fi
+  wait "$1" 2>/dev/null || true
+}
 cleanup() {
   if [[ -n "${sampler_pid:-}" ]]; then
-    kill "$sampler_pid" 2>/dev/null || true
-    wait "$sampler_pid" 2>/dev/null || true
+    stop_sampler "$sampler_pid"
   fi
   rm -rf "$tmp_dir"
 }
@@ -142,8 +156,7 @@ PY
   fi
 
   if [[ -n "$sampler_pid" ]]; then
-    kill "$sampler_pid" 2>/dev/null || true
-    wait "$sampler_pid" 2>/dev/null || true
+    stop_sampler "$sampler_pid"
     sampler_pid=""
   fi
 

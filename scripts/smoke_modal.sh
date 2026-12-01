@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Smoke test for the LEGACY modal/modal_app.py endpoint (MODAL_BASE_URL style
+# /analyze). It does NOT test the gateway demo (modal/gateway_app.py + Worker).
+# Needs MODAL_TOKEN_ID, MODAL_TOKEN_SECRET, MODAL_VLM_MODEL, MODAL_DEMO_TOKEN.
 set -euo pipefail
 
 required_vars=(
