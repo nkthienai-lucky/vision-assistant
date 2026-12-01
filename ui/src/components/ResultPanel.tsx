@@ -56,10 +56,32 @@ function show(key: string, value: unknown, currency: unknown): string {
   return String(value);
 }
 
+const ITEM_COLUMNS: [string, string][] = [
+  ["name", "Tên hàng"],
+  ["description", "Mô tả"],
+  ["quantity", "SL"],
+  ["unit", "ĐVT"],
+  ["unit_price", "Đơn giá"],
+  ["amount", "Thành tiền"],
+];
+const MONEY_COLUMNS = new Set(["unit_price", "amount"]);
+
+function cell(column: string, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  if (MONEY_COLUMNS.has(column) && typeof value === "number") return formatAmount(value, null);
+  return String(value);
+}
+
 function Items({ items }: { items: unknown[] }) {
   const rows = items.filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null);
   if (rows.length === 0) return null;
-  const columns = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
+  const present = new Set(rows.flatMap((row) => Object.keys(row)));
+  // Known columns first, in reading order, then anything else the model returned.
+  const columns = [
+    ...ITEM_COLUMNS.map(([key]) => key).filter((key) => present.has(key)),
+    ...Array.from(present).filter((key) => !ITEM_COLUMNS.some(([known]) => known === key)),
+  ];
+  const label = (column: string) => ITEM_COLUMNS.find(([key]) => key === column)?.[1] ?? column;
   return (
     <div className="items">
       <table>
@@ -67,7 +89,7 @@ function Items({ items }: { items: unknown[] }) {
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column}>{column}</th>
+              <th key={column}>{label(column)}</th>
             ))}
           </tr>
         </thead>
@@ -75,7 +97,7 @@ function Items({ items }: { items: unknown[] }) {
           {rows.map((row, index) => (
             <tr key={index}>
               {columns.map((column) => (
-                <td key={column}>{row[column] === null || row[column] === undefined ? "—" : String(row[column])}</td>
+                <td key={column}>{cell(column, row[column])}</td>
               ))}
             </tr>
           ))}
