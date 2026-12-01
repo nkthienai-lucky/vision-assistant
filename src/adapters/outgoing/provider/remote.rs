@@ -60,7 +60,9 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || (first & 0xfe00) == 0xfc00 // unique local
         || (first & 0xffc0) == 0xfe80 // link local
-        || first == 0x2001 && ip.segments()[1] == 0x0db8) // documentation
+        || (first == 0x2001 && ip.segments()[1] == 0x0db8) // documentation
+        || (first == 0x0064 && ip.segments()[1] == 0xff9b) // NAT64 embeds an IPv4 target
+        || first == 0x2002) // 6to4 embeds an IPv4 target
 }
 
 /// Reasons a caller-supplied endpoint is refused. Codes only; no echo of the URL.
@@ -302,5 +304,7 @@ mod tests {
         assert!(!is_public_ip("172.16.0.1".parse().unwrap()));
         assert!(!is_public_ip("0.0.0.0".parse().unwrap()));
         assert!(is_public_ip("2606:4700::1111".parse().unwrap()));
+        assert!(!is_public_ip("64:ff9b::a00:1".parse().unwrap()));
+        assert!(!is_public_ip("2002:a00:1::1".parse().unwrap()));
     }
 }
