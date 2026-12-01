@@ -45,6 +45,15 @@ function post(body: unknown, ip = "203.0.113.7"): Request {
   });
 }
 
+/** The wake-up /health probe comes first; tests care about the analyze call. */
+function analyzeCall(spy: { mock: { calls: unknown[][] } }): [string, RequestInit] {
+  const call = spy.mock.calls.find(([url]) => String(url).endsWith("/v1/analyze"));
+  if (!call) throw new Error("no analyze call");
+  return call as [string, RequestInit];
+}
+
+const HEALTH = () => new Response("{}", { status: 200 });
+
 const GATEWAY_OK = {
   request_id: "x",
   provider: "ollama",
@@ -69,7 +78,7 @@ describe("public demo", () => {
     const body = (await response.json()) as Record<string, unknown>;
     expect(body).toMatchObject({ sample_id: "receipt-05", model: "gemma4:e4b", latency_ms: 8123, vlm_passes: 1 });
     expect(body).not.toHaveProperty("raw_text");
-    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    const [url, init] = analyzeCall(fetchSpy);
     expect(url).toBe("https://gateway.example/v1/analyze");
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer gateway-secret");
     const sent = JSON.parse(String(init.body)) as Record<string, unknown>;
@@ -81,6 +90,17 @@ describe("public demo", () => {
       image: { bytes: btoa(String.fromCharCode(...SAMPLE_BYTES)), mime: "image/png" },
       options: {},
     });
+  });
+
+  it("wakes the gateway with /health before posting the analysis", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify(GATEWAY_OK), { status: 200 }));
+    await demoAnalyze(post({ sample_id: "receipt-05" }), demoEnv());
+    expect(fetchSpy.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://gateway.example/health",
+      "https://gateway.example/v1/analyze",
+    ]);
   });
 
   it("rejects ids outside the sample list without calling the gateway", async () => {
@@ -125,9 +145,11 @@ describe("public demo", () => {
 
   it("passes gateway error codes through but hides auth failures", async () => {
     vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(HEALTH())
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: "gpu_saturated", retry_after: 5 }), { status: 503 }),
       )
+      .mockResolvedValueOnce(HEALTH())
       .mockResolvedValueOnce(new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 }));
 
     const busy = await demoAnalyze(post({ sample_id: DEMO_SAMPLES[0].id }), demoEnv());
@@ -139,7 +161,9 @@ describe("public demo", () => {
   });
 
   it("reports a gateway error when the upstream error body is not JSON", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response("<html>502</html>", { status: 502 }));
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(HEALTH())
+      .mockResolvedValueOnce(new Response("<html>502</html>", { status: 502 }));
     const response = await demoAnalyze(post({ sample_id: DEMO_SAMPLES[0].id }), demoEnv());
     expect(response.status).toBe(502);
     expect(await response.json()).toEqual({ error: "gateway_error" });
@@ -168,7 +192,7 @@ describe("public demo", () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ sample_id: null });
-    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    const sent = JSON.parse(String(analyzeCall(fetchSpy)[1].body));
     expect(sent.image).toEqual({ bytes: png, mime: "image/png" });
     expect(sent.schema_id).toBe("receipt_v1");
   });
@@ -189,7 +213,7 @@ describe("public demo", () => {
     const ok = await demoAnalyze(post({ file: { data: pdf }, schema_id: "invoice_v1", pdf_page: 2 }), demoEnv());
     expect(ok.status).toBe(200);
     expect(await ok.json()).toMatchObject({ source_pages: 3 });
-    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    const sent = JSON.parse(String(analyzeCall(fetchSpy)[1].body));
     expect(sent.image.mime).toBe("application/pdf");
     expect(sent.options.pdf_page).toBe(2);
 
@@ -238,7 +262,7 @@ describe("public demo", () => {
 
     const first = await demoAnalyze(post(body), configured);
     expect(first.status).toBe(200);
-    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    const sent = JSON.parse(String(analyzeCall(fetchSpy)[1].body));
     expect(sent.options.remote).toEqual({
       base_url: "https://api.example.com/v1",
       model: "gpt-x",
@@ -264,7 +288,7 @@ describe("public demo", () => {
     );
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain("sk-mine");
-    const sent = JSON.parse(String((fetchSpy.mock.calls[0] as [string, RequestInit])[1].body));
+    const sent = JSON.parse(String(analyzeCall(fetchSpy)[1].body));
     expect(sent.options.remote.api_key).toBe("sk-mine");
   });
 

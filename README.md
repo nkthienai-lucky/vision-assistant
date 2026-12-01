@@ -259,7 +259,15 @@ URL: https://vision-assistant-demo.khackho01125.workers.dev
 - **Khởi động:** mở tab demo gọi `GET /v1/demo/status` để đánh thức GPU; UI báo
   “GPU đang khởi động” và hỏi lại mỗi 5 s.
 
-Đo thật qua URL công khai (2026-11-30, pipeline v3, GPU T4):
+Test thật qua URL công khai (2026-12-01): 6 ảnh mẫu × 3 model (GPU Modal / preset API /
+API tự nhập), có verify, so với nhãn chuẩn: Gemma 5/6 ảnh đúng hoàn toàn (4–12 s), preset
+API 6/6 (5–19 s), API tự nhập 6/6 (5–19 s). Tải lên 2 ảnh × 3 model cho kết quả giống ảnh
+mẫu; PDF một trang render và đọc đúng. Sai duy nhất: gemma4 sai một dấu tên cửa hàng ở
+`receipt-06`, không bị gắn cờ. Gọi API thẳng lúc GPU nguội trả `gateway_error` sau ~128 s
+và các lượt kế tiếp báo `gpu_saturated` cho tới khi lượt đó xong; UI tránh được vì gọi
+`/v1/demo/status` đánh thức GPU trước.
+
+Đo thời gian (2026-11-30, pipeline v3, GPU T4):
 
 | Trường hợp | Thời gian người dùng chờ |
 |---|---|

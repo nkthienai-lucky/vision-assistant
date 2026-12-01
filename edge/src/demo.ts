@@ -36,6 +36,8 @@ const SCHEMAS = ["invoice_v1", "receipt_v1"] as const;
 type SchemaId = (typeof SCHEMAS)[number];
 const MAX_PDF_PAGE = 300;
 const STATUS_TIMEOUT_MS = 8_000;
+/** A sleeping GPU container answers /health once its models are warm (~30 s; 160 s on a first build). */
+const WAKE_TIMEOUT_MS = 140_000;
 /** Cold start (container + weights) plus a verify run stays well under this. */
 const ANALYZE_TIMEOUT_MS = 280_000;
 
@@ -285,6 +287,11 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
   const options: Json = {};
   if (choice.kind !== "local") options.remote = choice.remote;
   if (pdfPage !== undefined) options.pdf_page = pdfPage;
+
+  // Wake the container first. Posting the analysis straight into a booting
+  // container made Modal's proxy give up at ~150 s while the work kept running,
+  // so the next requests saw a busy GPU.
+  await fetch(gatewayUrl(env, "/health"), { signal: AbortSignal.timeout(WAKE_TIMEOUT_MS) }).catch(() => undefined);
 
   let upstream: Response;
   try {
