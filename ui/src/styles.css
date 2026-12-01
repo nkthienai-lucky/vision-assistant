@@ -279,3 +279,14 @@ button, input, select { font: inherit; color: inherit; }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
+
+/* ---------- whole-document view ---------- */
+.meter { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--accent); border-radius: inherit; transition: width 0.4s ease; }
+.pages { display: grid; gap: 8px; max-height: 520px; overflow: auto; }
+.pages details { border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; background: var(--surface); }
+.pages summary { cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.pages .code { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tag.bad { background: var(--danger-soft); color: var(--danger); }
+
+.range { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

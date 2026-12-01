@@ -28,7 +28,28 @@ interface Routes {
   analyzeOk?: boolean;
   private?: unknown;
   privateOk?: boolean;
+  docStart?: unknown;
+  docOk?: boolean;
+  docProgress?: unknown;
 }
+
+const JOB = "0123456789abcdef0123456789abcdef";
+const DOC_START = { job_id: JOB, pages_total: 3, text_layer_pages: 2, ocr_pages: 1, estimated_seconds: 6 };
+const DOC_DONE = {
+  status: "done",
+  pages_total: 3,
+  pages_done: 3,
+  text_layer_pages: 2,
+  ocr_pages: 1,
+  ocr_done: 1,
+  failed_pages: 0,
+  elapsed_ms: 4200,
+};
+const DOC_PAGES = [
+  { page: 1, source: "text_layer", text: "Trang một có chữ Hoá đơn", chars: 20 },
+  { page: 2, source: "ocr", text: "Trang hai quét ra Tổng cộng", chars: 22 },
+  { page: 3, source: "text_layer", text: "Trang ba", chars: 7 },
+];
 
 function stub(routes: Routes = {}) {
   const fetch = vi.fn(async (url: string) => {
@@ -43,6 +64,13 @@ function stub(routes: Routes = {}) {
         },
       );
     }
+    if (url === "/v1/demo/document") {
+      return reply(routes.docOk ?? true, routes.docStart ?? DOC_START);
+    }
+    if (url.startsWith("/v1/demo/document/") && url.endsWith("/result")) {
+      return reply(true, { progress: DOC_DONE, pages: DOC_PAGES });
+    }
+    if (url.startsWith("/v1/demo/document/")) return reply(true, routes.docProgress ?? DOC_DONE);
     if (url === "/v1/demo/analyze") return reply(routes.analyzeOk ?? true, routes.analyze ?? RESULT);
     if (url === "/api/private/analyze") return reply(routes.privateOk ?? true, routes.private ?? RESULT);
     throw new Error(`unexpected ${url}`);
@@ -215,6 +243,44 @@ describe("upload flow", () => {
 
     await waitFor(() => expect(screen.getByText("3 trang")).toBeTruthy());
     expect(body(fetch, "/v1/demo/analyze").pdf_page).toBe(2);
+  });
+});
+
+describe("whole-document reading", () => {
+  async function openPdf(fetch: ReturnType<typeof stub>) {
+    void fetch;
+    await ready();
+    chooseFile(new File(["%PDF-1.7"], "sach.pdf", { type: "application/pdf" }));
+    await waitFor(() => expect(screen.queryByText(/Đang xử lý tệp/)).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Đọc toàn bộ chữ" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /Tôi đồng ý/ }));
+  }
+
+  it("reads every page, showing which came from the text layer", async () => {
+    const fetch = stub();
+    render(<App />);
+    await openPdf(fetch);
+    fireEvent.change(screen.getByLabelText("Từ trang"), { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Đọc toàn bộ" }));
+
+    await waitFor(() => expect(screen.getByText("Đã đọc 3 trang")).toBeTruthy());
+    const sent = body(fetch, "/v1/demo/document");
+    expect(sent.file.data).toBe(btoa("%PDF-1.7"));
+    expect(sent.page_from).toBe(2);
+    expect(screen.getAllByText("lớp chữ có sẵn").length).toBe(2);
+    expect(screen.getByText("OCR")).toBeTruthy();
+    expect(screen.getByText(/Có lớp chữ/).textContent).toContain("2 trang");
+    // Search narrows the pages.
+    fireEvent.change(screen.getByPlaceholderText("Tìm trong văn bản…"), { target: { value: "quét ra" } });
+    expect(screen.getAllByText(/^Trang \d/, { selector: "summary" }).length).toBe(1);
+  });
+
+  it("explains a job that is over the scanned-page cap", async () => {
+    const fetch = stub({ docStart: { error: "too_many_pages" }, docOk: false });
+    render(<App />);
+    await openPdf(fetch);
+    fireEvent.click(screen.getByRole("button", { name: "Đọc toàn bộ" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("30 trang quét"));
   });
 });
 

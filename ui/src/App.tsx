@@ -6,9 +6,13 @@ import {
   privateFlowSupported,
   type DemoModelOption,
   type DemoReadiness,
+  type DocPage,
+  type DocProgress,
+  type DocStart,
 } from "./api";
 import { Card, Segmented, Spinner, Switch } from "./components/common";
 import { ModelStep, customModelReady, type CustomModel } from "./components/ModelStep";
+import { DocumentPanel } from "./components/DocumentPanel";
 import { ResultPanel, type ResultView } from "./components/ResultPanel";
 import { SourceStep, type PickedFile, type SchemaId, type SourceTab } from "./components/SourceStep";
 import { errorMessage } from "./format";
@@ -63,6 +67,12 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [elapsed, setElapsed] = useState(0);
+  const [docMode, setDocMode] = useState(false);
+  const [pageFrom, setPageFrom] = useState("");
+  const [pageTo, setPageTo] = useState("");
+  const [docStart, setDocStart] = useState<DocStart | null>(null);
+  const [docProgress, setDocProgress] = useState<DocProgress | null>(null);
+  const [docPages, setDocPages] = useState<DocPage[] | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const pickToken = useRef(0);
 
@@ -110,6 +120,42 @@ export default function App() {
     return () => clearInterval(timer);
   }, [busy]);
 
+  // Follow a whole-document job until it finishes, then fetch its pages.
+  const docId = docStart?.job_id;
+  useEffect(() => {
+    if (!docId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let misses = 0;
+    const tick = async () => {
+      try {
+        const progress = await demo.documentProgress(docId);
+        if (cancelled) return;
+        misses = 0;
+        setDocProgress(progress);
+        // Fetch the pages as they arrive so long jobs show partial text.
+        setDocPages(await demo.documentPages(docId));
+        if (progress.status === "running" && !cancelled) timer = setTimeout(tick, 1500);
+        else setBusy(false);
+      } catch (cause) {
+        if (cancelled) return;
+        const code = cause instanceof Error ? cause.message : "request_failed";
+        misses += 1;
+        if (code === "job_not_found" || misses >= 5) {
+          setError(errorMessage(code === "job_not_found" ? code : "gateway_unreachable"));
+          setBusy(false);
+        } else {
+          timer = setTimeout(tick, 3000);
+        }
+      }
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [docId, demo]);
+
   // Free the object URL of the previous file.
   useEffect(() => {
     const url = picked?.previewUrl;
@@ -121,6 +167,9 @@ export default function App() {
   const clearOutput = useCallback(() => {
     setResult(null);
     setError(null);
+    setDocStart(null);
+    setDocProgress(null);
+    setDocPages(null);
   }, []);
 
   const onFile = useCallback(
@@ -154,10 +203,12 @@ export default function App() {
   }, [clearOutput]);
 
   const usingUpload = tab === "upload";
-  const remoteModel = mode === "cloud" && choice !== "local";
+  const isPdfUpload = usingUpload && picked?.prepared?.kind === "pdf";
+  const docRun = mode === "cloud" && isPdfUpload && docMode;
+  const remoteModel = mode === "cloud" && choice !== "local" && !docRun;
   const needsConsent = mode === "cloud" && (usingUpload || remoteModel);
   const sourceReady = usingUpload ? picked?.prepared != null : true;
-  const modelReady = choice !== "custom" || customModelReady(custom);
+  const modelReady = docRun || choice !== "custom" || customModelReady(custom);
   const canRun =
     !busy &&
     sourceReady &&
@@ -176,6 +227,25 @@ export default function App() {
     if (!canRun) return;
     clearOutput();
     setBusy(true);
+    if (docRun) {
+      try {
+        const from = Number.parseInt(pageFrom, 10);
+        const to = Number.parseInt(pageTo, 10);
+        const started = await demo.startDocument(
+          picked!.prepared!.base64,
+          Number.isInteger(from) && from > 0 ? from : undefined,
+          Number.isInteger(to) && to > 0 ? to : undefined,
+        );
+        setReadiness("ready");
+        setDocStart(started);
+        // The polling effect keeps `busy` until the job ends.
+        requestAnimationFrame(() => resultRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }));
+      } catch (cause) {
+        setError(errorMessage(cause instanceof Error ? cause.message : "request_failed"));
+        setBusy(false);
+      }
+      return;
+    }
     const preview = usingUpload ? (picked?.previewUrl ?? null) : (SAMPLE_IMAGES.find((s) => s.id === sampleId)?.src ?? null);
     try {
       let response;
@@ -297,6 +367,18 @@ export default function App() {
             onPdfPage={setPdfPage}
             disabled={busy}
             localOnly={localMode}
+            docAllowed={!localMode}
+            docMode={docMode}
+            onDocMode={(value) => {
+              setDocMode(value);
+              clearOutput();
+            }}
+            pageFrom={pageFrom}
+            pageTo={pageTo}
+            onRange={(from, to) => {
+              setPageFrom(from);
+              setPageTo(to);
+            }}
           />
 
           {localMode ? (
@@ -317,6 +399,13 @@ export default function App() {
                 title="Cho phép gửi ảnh tới model API ngoài"
                 description="Chỉ cần khi gateway chạy VLM_PROVIDER=openai với một nhà cung cấp cloud."
               />
+            </Card>
+          ) : docRun ? (
+            <Card step={2} title="Đọc toàn bộ chữ">
+              <p className="notice">
+                Lớp chữ có sẵn của PDF được lấy trực tiếp. Trang quét được đọc bằng GLM-OCR trên GPU, lần lượt từng
+                trang (khoảng 3–10 giây mỗi trang). Demo giới hạn 30 trang quét mỗi lần và 8 MB mỗi tệp.
+              </p>
             </Card>
           ) : (
             <ModelStep
@@ -348,13 +437,23 @@ export default function App() {
             ) : null}
             <button type="button" className="btn primary large" disabled={!canRun} onClick={run}>
               {busy ? <Spinner /> : null}
-              {localMode ? "Phân tích local" : "Trích xuất"}
+              {localMode ? "Phân tích local" : docRun ? "Đọc toàn bộ" : "Trích xuất"}
             </button>
             {blocker && !busy ? <p className="hint" role="note">{blocker}</p> : null}
           </div>
         </div>
 
         <div className="col result-col" ref={resultRef}>
+          {docStart ? (
+            <DocumentPanel
+              start={docStart}
+              progress={docProgress}
+              pages={docPages}
+              onCancel={() => {
+                void demo.cancelDocument(docStart.job_id);
+              }}
+            />
+          ) : (
           <ResultPanel
             result={result}
             previewUrl={resultPreview}
@@ -363,6 +462,7 @@ export default function App() {
             elapsed={elapsed}
             waitHint={waitHint}
           />
+          )}
         </div>
       </div>
 

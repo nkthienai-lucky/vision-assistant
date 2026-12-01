@@ -28,6 +28,13 @@ export interface SourceProps {
   disabled: boolean;
   /** Local gateway mode has no bundled samples. */
   localOnly?: boolean;
+  /** Whole-document reading is only offered on the cloud demo. */
+  docAllowed?: boolean;
+  docMode: boolean;
+  onDocMode: (value: boolean) => void;
+  pageFrom: string;
+  pageTo: string;
+  onRange: (from: string, to: string) => void;
 }
 
 export function SourceStep(props: SourceProps) {
@@ -194,7 +201,59 @@ export function SourceStep(props: SourceProps) {
             }}
           />
 
-          {isPdf ? (
+          {isPdf && props.docAllowed ? (
+            <div className="field">
+              <span>Cách đọc PDF</span>
+              <Segmented
+                label="Cách đọc PDF"
+                value={props.docMode ? "all" : "fields"}
+                onChange={(value) => props.onDocMode(value === "all")}
+                disabled={props.disabled}
+                options={[
+                  { value: "fields", label: "Trích xuất trường (1 trang)" },
+                  { value: "all", label: "Đọc toàn bộ chữ" },
+                ]}
+              />
+              {props.docMode ? (
+                <span className="hint">
+                  Trang đã có lớp chữ được lấy ngay, không cần OCR. Chỉ trang quét mới chạy OCR trên GPU.
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {isPdf && props.docMode && props.docAllowed ? (
+            <div className="range">
+              <label className="field">
+                <span>Từ trang</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={300}
+                  inputMode="numeric"
+                  placeholder="1"
+                  value={props.pageFrom}
+                  disabled={props.disabled}
+                  onChange={(event) => props.onRange(event.target.value, props.pageTo)}
+                />
+              </label>
+              <label className="field">
+                <span>Đến trang</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={300}
+                  inputMode="numeric"
+                  placeholder="hết"
+                  value={props.pageTo}
+                  disabled={props.disabled}
+                  onChange={(event) => props.onRange(props.pageFrom, event.target.value)}
+                />
+              </label>
+            </div>
+          ) : isPdf ? (
             <label className="field">
               <span>Trang cần đọc</span>
               <input
@@ -211,6 +270,7 @@ export function SourceStep(props: SourceProps) {
             </label>
           ) : null}
 
+          {isPdf && props.docMode && props.docAllowed ? null : (
           <div className="field">
             <span id="schema-label">Loại chứng từ</span>
             <Segmented
@@ -224,6 +284,7 @@ export function SourceStep(props: SourceProps) {
               ]}
             />
           </div>
+          )}
         </>
       )}
     </Card>

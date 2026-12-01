@@ -502,6 +502,17 @@ chọn, bắt số bị bịa). Câu hỏi chất lượng trả lời bằng s�
 - **`verify` cần hai model cùng thường trú:** vừa khít 7.8 GB / 8 GB. Nếu GPU dùng chung
   (phải đặt `OLLAMA_MAX_LOADED_MODELS=1`), mỗi request verify đổi model và p50 tăng
   lên 14.5 s. Ảnh bị gắn cờ tốn thêm một lượt suy luận (~19–28 s tổng).
+- **Đọc toàn bộ PDF (demo: "Đọc toàn bộ chữ"):** gateway lấy lớp chữ có sẵn của từng trang
+  (`scripts/pdf_inspect.py`); chỉ trang không có lớp chữ dùng được (ảnh quét, font hỏng)
+  mới dựng ảnh và OCR bằng GLM-OCR, lần lượt từng trang, dựng trước trang kế trong khi
+  OCR trang hiện tại. API: `POST /v1/documents`, `GET /v1/documents/{id}` (tiến độ),
+  `GET /v1/documents/{id}/result`, `DELETE /v1/documents/{id}`. Demo giới hạn 30 trang
+  quét mỗi lần (`DEMO_MAX_OCR_PAGES`), 8 MB, mỗi trang quét tính vào hạn mức ngày. Đo
+  thật qua URL công khai (2026-12-01, GPU ấm): PDF 40 trang có lớp chữ xong trong
+  5.3 s (gần như chỉ là upload); PDF 6 trang gồm 2 ảnh quét: 5.5 s cho 2 trang OCR
+  (~2.8 s/trang; lần đầu 12.9 s vì nạp model); 31 trang quét bị từ chối trước khi chạy.
+  Job nằm trong bộ nhớ gateway: khởi động lại container thì mất. Chưa thử PDF quét thật
+  nhiều trang, nên thời gian cho tài liệu dày chữ có thể cao hơn.
 - **PDF từng trang:** gateway render một trang mỗi lần bằng PyMuPDF (cần
   `pip install pymupdf` khi chạy local; image Modal đã có). PDF nhiều trang phải đọc
   lần lượt; chưa có tổng hợp nhiều trang, chưa dùng text layer.

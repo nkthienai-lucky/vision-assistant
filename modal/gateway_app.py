@@ -31,6 +31,7 @@ image = (
     # PDF input: PyMuPDF renders one page to PNG (scripts/render_pdf.py).
     .pip_install("pymupdf==1.26.4")
     .add_local_file(REPO / "scripts" / "render_pdf.py", "/opt/render_pdf.py", copy=True)
+    .add_local_file(REPO / "scripts" / "pdf_inspect.py", "/opt/pdf_inspect.py", copy=True)
     # Weights live in the image so a cold container never downloads them.
     .run_commands(
         "ollama serve > /tmp/ollama-build.log 2>&1 & "
@@ -209,6 +210,7 @@ def gateway() -> None:
         # (https only, public addresses only) applies to every such request.
         "GATEWAY_ALLOW_REMOTE_MODEL": "1",
         "VISION_ASSISTANT_PDF_RENDER_SCRIPT": "/opt/render_pdf.py",
+        "VISION_ASSISTANT_PDF_INSPECT_SCRIPT": "/opt/pdf_inspect.py",
         "BIND_HOST": "0.0.0.0",
         "PORT": str(GATEWAY_PORT),
         "LOG_LEVEL": "info",

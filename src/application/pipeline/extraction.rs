@@ -199,6 +199,18 @@ impl<O: OcrRecognizer, V: VisionProvider> ExtractionPipeline<O, V> {
         Ok(assessment)
     }
 
+    /// OCR one already-rendered page image (decoded, downscaled to the OCR edge).
+    pub async fn ocr_png(&self, png: &[u8]) -> Result<OcrResult, PipelineError> {
+        let image = validate_and_decode(png, "image/png", &self.limits)?;
+        let small = downscale_long_edge(&image, OCR_MAX_LONG_EDGE)?;
+        self.ocr.recognize(&small).await.map_err(PipelineError::Ocr)
+    }
+
+    /// Whether the OCR endpoint would send page content off this machine.
+    pub fn ocr_is_remote(&self) -> bool {
+        !self.ocr.endpoint_is_local()
+    }
+
     /// Image bytes for the VLM. A PDF is rendered to one PNG page first.
     async fn rasterize(
         &self,

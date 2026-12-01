@@ -10,6 +10,7 @@ use axum::{
 use serde_json::{Value, json};
 
 use crate::adapters::outgoing::provider::mock::{MockOcr, MockProvider};
+use crate::application::documents::DocumentStore;
 use crate::application::gpu_scheduler::{
     GpuScheduler, MIN_FREE_VRAM_MIB, RETRY_AFTER_SECS, SchedulerError,
 };
@@ -26,6 +27,7 @@ pub const MAX_REQUEST_BODY_BYTES: usize = 128 * 1024 * 1024;
 pub struct AppState<O, V> {
     pipeline: Arc<ExtractionPipeline<O, V>>,
     scheduler: Arc<GpuScheduler>,
+    documents: Arc<DocumentStore>,
 }
 
 impl<O, V> Clone for AppState<O, V> {
@@ -33,6 +35,7 @@ impl<O, V> Clone for AppState<O, V> {
         Self {
             pipeline: Arc::clone(&self.pipeline),
             scheduler: Arc::clone(&self.scheduler),
+            documents: Arc::clone(&self.documents),
         }
     }
 }
@@ -42,7 +45,12 @@ impl<O: OcrRecognizer + 'static, V: VisionProvider + 'static> AppState<O, V> {
         Self {
             pipeline: Arc::new(pipeline),
             scheduler: Arc::new(scheduler),
+            documents: Arc::new(DocumentStore::default()),
         }
+    }
+
+    pub(super) fn documents(&self) -> Arc<DocumentStore> {
+        Arc::clone(&self.documents)
     }
 
     pub(super) fn pipeline(&self) -> Arc<ExtractionPipeline<O, V>> {
@@ -109,6 +117,15 @@ where
         .route(
             "/v1/analyze/stream",
             post(super::sse::analyze_stream::<O, V>),
+        )
+        .route("/v1/documents", post(super::documents::start::<O, V>))
+        .route(
+            "/v1/documents/{id}",
+            get(super::documents::progress::<O, V>).delete(super::documents::cancel::<O, V>),
+        )
+        .route(
+            "/v1/documents/{id}/result",
+            get(super::documents::result::<O, V>),
         )
         .layer(axum::middleware::from_fn(super::trace::trace_layer))
         .layer(axum::middleware::from_fn(

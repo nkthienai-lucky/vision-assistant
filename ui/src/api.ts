@@ -247,8 +247,78 @@ export interface DemoAnalyzeInput {
   pdfPage?: number;
 }
 
+export interface DocStart {
+  job_id: string;
+  pages_total: number;
+  text_layer_pages: number;
+  ocr_pages: number;
+  estimated_seconds: number;
+}
+
+export type DocStatus = "running" | "done" | "cancelled" | "failed";
+
+export interface DocProgress {
+  status: DocStatus;
+  pages_total: number;
+  pages_done: number;
+  text_layer_pages: number;
+  ocr_pages: number;
+  ocr_done: number;
+  failed_pages: number;
+  elapsed_ms: number;
+  error?: string;
+}
+
+export interface DocPage {
+  page: number;
+  source: "text_layer" | "ocr" | "failed";
+  text: string;
+  chars: number;
+  error?: string;
+}
+
+function errorCode(payload: unknown): string {
+  return payload !== null && typeof payload === "object" && typeof (payload as { error?: unknown }).error === "string"
+    ? (payload as { error: string }).error
+    : "request_failed";
+}
+
 /** Same-origin public demo on the Worker; it holds no credentials at all. */
 export class DemoClient {
+  private async docRequest<T>(path: string, init?: RequestInit): Promise<T> {
+    let response: Response;
+    try {
+      response = await fetch(path, { cache: "no-store", ...init });
+    } catch {
+      throw new Error("gateway_unreachable");
+    }
+    const payload: unknown = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(errorCode(payload));
+    return payload as T;
+  }
+
+  /** Read a whole PDF: text-layer pages are free, scanned pages are OCR'd. */
+  startDocument(base64: string, pageFrom?: number, pageTo?: number): Promise<DocStart> {
+    return this.docRequest<DocStart>("/v1/demo/document", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ file: { data: base64 }, page_from: pageFrom, page_to: pageTo }),
+    });
+  }
+
+  documentProgress(id: string): Promise<DocProgress> {
+    return this.docRequest<DocProgress>(`/v1/demo/document/${id}`);
+  }
+
+  async documentPages(id: string): Promise<DocPage[]> {
+    const body = await this.docRequest<{ pages: DocPage[] }>(`/v1/demo/document/${id}/result`);
+    return body.pages;
+  }
+
+  async cancelDocument(id: string): Promise<void> {
+    await this.docRequest(`/v1/demo/document/${id}`, { method: "DELETE" }).catch(() => undefined);
+  }
+
   async status(): Promise<DemoReadiness> {
     const response = await fetch("/v1/demo/status", { cache: "no-store" });
     const payload: unknown = await response.json().catch(() => null);

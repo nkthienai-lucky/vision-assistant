@@ -220,8 +220,11 @@ pub fn extract_text_layer(path: &Path) -> Result<PdfTextLayerResult, PdfError> {
 }
 
 const RENDER_SCRIPT_ENV: &str = "VISION_ASSISTANT_PDF_RENDER_SCRIPT";
+const INSPECT_SCRIPT_ENV: &str = "VISION_ASSISTANT_PDF_INSPECT_SCRIPT";
 /// Rendering one page is far quicker than OCR; this bounds a hostile file.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Reading the text layer of up to 300 pages.
+pub const INSPECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Marker the helper prints when PyMuPDF is not installed (exit code 3).
 const MISSING_RENDERER: &str = "PyMuPDF (import fitz) is required";
 
@@ -229,6 +232,20 @@ const MISSING_RENDERER: &str = "PyMuPDF (import fitz) is required";
 struct RenderOutput {
     pages: u32,
     png_base64: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct InspectOutput {
+    pages: Vec<PageText>,
+}
+
+/// One page's text layer: `usable` pages need no OCR.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PageText {
+    pub page: u32,
+    pub chars: usize,
+    pub usable: bool,
+    pub text: String,
 }
 
 /// One rendered page and the document's page count.
@@ -249,36 +266,74 @@ impl PdfError {
     }
 }
 
-/// Renders `page` (1-based) of a PDF to PNG in a bounded helper process.
-pub fn render_page(pdf: &[u8], page: u32) -> Result<RenderedPage, PdfError> {
-    use base64::Engine as _;
-
-    let path = std::env::temp_dir().join(format!("va-{}.pdf", uuid::Uuid::new_v4()));
-    std::fs::write(&path, pdf).map_err(PdfError::Spawn)?;
-    let script = std::env::var_os(RENDER_SCRIPT_ENV)
+fn script_path(env_name: &str, file: &str) -> PathBuf {
+    std::env::var_os(env_name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("scripts")
-                .join("render_pdf.py")
-        });
-    let mut command = Command::new(PYTHON);
-    command
-        .arg(script)
-        .arg("--pdf")
-        .arg(&path)
-        .arg("--page")
-        .arg(page.to_string());
-    let result = run_helper_bytes(&mut command, RENDER_TIMEOUT);
-    let _ = std::fs::remove_file(&path);
-    let parsed: RenderOutput = serde_json::from_slice(&result?)
-        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
-    let png = base64::engine::general_purpose::STANDARD
-        .decode(parsed.png_base64)
-        .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
-    Ok(RenderedPage {
-        png,
-        pages: parsed.pages,
-    })
+                .join(file)
+        })
+}
+
+/// A PDF held in a temp file for the helpers; removed when dropped.
+#[derive(Debug)]
+pub struct PdfFile {
+    path: PathBuf,
+}
+
+impl PdfFile {
+    pub fn create(pdf: &[u8]) -> Result<Self, PdfError> {
+        let path = std::env::temp_dir().join(format!("va-{}.pdf", uuid::Uuid::new_v4()));
+        std::fs::write(&path, pdf).map_err(PdfError::Spawn)?;
+        Ok(Self { path })
+    }
+
+    /// Text-layer report for every page (one helper run).
+    pub fn inspect(&self) -> Result<Vec<PageText>, PdfError> {
+        let mut command = Command::new(PYTHON);
+        command
+            .arg(script_path(INSPECT_SCRIPT_ENV, "pdf_inspect.py"))
+            .arg("--pdf")
+            .arg(&self.path);
+        let parsed: InspectOutput =
+            serde_json::from_slice(&run_helper_bytes(&mut command, INSPECT_TIMEOUT)?)
+                .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+        Ok(parsed.pages)
+    }
+
+    /// Render `page` (1-based) to PNG.
+    pub fn render(&self, page: u32) -> Result<RenderedPage, PdfError> {
+        use base64::Engine as _;
+
+        let mut command = Command::new(PYTHON);
+        command
+            .arg(script_path(RENDER_SCRIPT_ENV, "render_pdf.py"))
+            .arg("--pdf")
+            .arg(&self.path)
+            .arg("--page")
+            .arg(page.to_string());
+        let parsed: RenderOutput =
+            serde_json::from_slice(&run_helper_bytes(&mut command, RENDER_TIMEOUT)?)
+                .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(parsed.png_base64)
+            .map_err(|error| PdfError::InvalidOutput(error.to_string()))?;
+        Ok(RenderedPage {
+            png,
+            pages: parsed.pages,
+        })
+    }
+}
+
+impl Drop for PdfFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Renders `page` (1-based) of a PDF to PNG in a bounded helper process.
+pub fn render_page(pdf: &[u8], page: u32) -> Result<RenderedPage, PdfError> {
+    PdfFile::create(pdf)?.render(page)
 }

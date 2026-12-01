@@ -35,6 +35,9 @@ type UploadMime = (typeof UPLOAD_MIMES)[number];
 const SCHEMAS = ["invoice_v1", "receipt_v1"] as const;
 type SchemaId = (typeof SCHEMAS)[number];
 const MAX_PDF_PAGE = 300;
+/** Whole-document jobs: scanned pages one job may OCR (text-layer pages are free). */
+const DEFAULT_MAX_OCR_PAGES = 30;
+const JOB_ID = /^[a-f0-9]{32}$/;
 const STATUS_TIMEOUT_MS = 8_000;
 /** A sleeping GPU container answers /health once its models are warm (~30 s; 160 s on a first build). */
 const WAKE_TIMEOUT_MS = 140_000;
@@ -354,4 +357,123 @@ export async function demoAnalyze(request: Request, env: Env): Promise<Response>
     verification: body.verification,
     vlm_passes: body.vlm_passes ?? 1,
   });
+}
+
+/** Adds `count` runs to a day's tally without a cap check (work already accepted). */
+async function addUsage(env: Env, key: string, count: number): Promise<void> {
+  if (count <= 0) return;
+  await env.DB.prepare(
+    "INSERT INTO demo_usage (day, count) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET count = count + ?",
+  )
+    .bind(key, count, count)
+    .run();
+}
+
+function page(value: unknown): number | undefined | "invalid" {
+  if (value === undefined || value === null) return undefined;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_PDF_PAGE
+    ? value
+    : "invalid";
+}
+
+/**
+ * Starts reading a whole PDF: text-layer pages are taken as they are and only
+ * scanned pages are OCR'd. Returns the gateway's job description.
+ */
+export async function demoDocumentStart(request: Request, env: Env): Promise<Response> {
+  if (!demoConfigured(env)) return json({ error: "demo_unavailable" }, 503);
+  const declared = Number.parseInt(request.headers.get("content-length") ?? "0", 10);
+  if (declared > MAX_BODY_CHARS) return json({ error: "file_too_large" }, 413);
+  const input = await readBody(request);
+  if (!input || typeof input.file !== "object" || input.file === null || Array.isArray(input.file)) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  const data = typeof (input.file as Json).data === "string" ? ((input.file as Json).data as string).trim() : "";
+  if (data === "" || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.slice(-64))) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  if (decodedLength(data) > MAX_UPLOAD_BYTES) return json({ error: "file_too_large" }, 413);
+  if (sniffMime(data) !== "application/pdf") return json({ error: "unsupported_file" }, 415);
+  const from = page(input.page_from);
+  const to = page(input.page_to);
+  if (from === "invalid" || to === "invalid") return json({ error: "invalid_request" }, 400);
+
+  if (env.DEMO_RATE_LIMITER) {
+    const key = request.headers.get("cf-connecting-ip") ?? "unknown";
+    const { success } = await env.DEMO_RATE_LIMITER.limit({ key });
+    if (!success) return json({ error: "rate_limited", retry_after: 60 }, 429);
+  }
+  const day = new Date().toISOString().slice(0, 10);
+  if (!(await withinBudget(env, day, dailyCap(env.DEMO_DAILY_LIMIT, DEFAULT_DAILY_LIMIT)))) {
+    return json({ error: "daily_limit_reached" }, 429);
+  }
+
+  await fetch(gatewayUrl(env, "/health"), { signal: AbortSignal.timeout(WAKE_TIMEOUT_MS) }).catch(() => undefined);
+  let upstream: Response;
+  try {
+    upstream = await fetch(gatewayUrl(env, "/v1/documents"), {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${env.DEMO_GATEWAY_TOKEN}` },
+      body: JSON.stringify({
+        privacy_mode: "explicit_consent",
+        file: { bytes: data, mime: "application/pdf" },
+        page_from: from,
+        page_to: to,
+        max_ocr_pages: dailyCap(env.DEMO_MAX_OCR_PAGES, DEFAULT_MAX_OCR_PAGES),
+      }),
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    return json({ error: "gateway_unreachable" }, 502);
+  }
+  const payload: unknown = await upstream.json().catch(() => null);
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return json({ error: "gateway_error" }, 502);
+  }
+  const body = payload as Json;
+  if (!upstream.ok) {
+    const out: Json = { error: typeof body.error === "string" ? body.error : "gateway_error" };
+    for (const key of ["retry_after", "ocr_pages", "max_ocr_pages"]) {
+      if (typeof body[key] === "number") out[key] = body[key];
+    }
+    return json(out, upstream.status === 401 ? 502 : upstream.status);
+  }
+  // Each scanned page costs a GPU run; charge them once the job is accepted.
+  if (typeof body.ocr_pages === "number") await addUsage(env, day, body.ocr_pages);
+  return json(
+    {
+      job_id: body.job_id,
+      pages_total: body.pages_total,
+      text_layer_pages: body.text_layer_pages,
+      ocr_pages: body.ocr_pages,
+      estimated_seconds: body.estimated_seconds,
+    },
+    202,
+  );
+}
+
+/** Progress, result or cancel of one document job; the gateway holds the state. */
+export async function demoDocumentJob(
+  request: Request,
+  env: Env,
+  id: string,
+  view: "progress" | "result",
+): Promise<Response> {
+  if (!demoConfigured(env)) return json({ error: "demo_unavailable" }, 503);
+  if (!JOB_ID.test(id)) return json({ error: "job_not_found" }, 404);
+  const suffix = view === "result" ? "/result" : "";
+  const method = request.method === "DELETE" ? "DELETE" : "GET";
+  let upstream: Response;
+  try {
+    upstream = await fetch(gatewayUrl(env, `/v1/documents/${id}${suffix}`), {
+      method,
+      headers: { authorization: `Bearer ${env.DEMO_GATEWAY_TOKEN}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    return json({ error: "gateway_unreachable" }, 502);
+  }
+  const payload: unknown = await upstream.json().catch(() => null);
+  if (payload === null || typeof payload !== "object") return json({ error: "gateway_error" }, 502);
+  return json(payload, upstream.ok ? upstream.status : upstream.status === 401 ? 502 : upstream.status);
 }

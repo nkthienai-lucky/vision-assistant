@@ -136,6 +136,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   daily_limit_reached: "Demo đã hết lượt chạy GPU của hôm nay. Quay lại vào ngày mai.",
   demo_unavailable: "Demo GPU chưa được cấu hình trên máy chủ này.",
   unknown_sample: "Ảnh mẫu không hợp lệ.",
+  too_many_pages:
+    "PDF có quá nhiều trang quét cần OCR cho demo (tối đa 30 trang quét mỗi lần). Chọn khoảng trang nhỏ hơn; trang đã có lớp chữ không tính.",
+  documents_busy: "Demo đang đọc tài liệu khác. Thử lại sau ít phút.",
+  job_not_found: "Công việc đã hết hạn hoặc máy chủ đã khởi động lại. Chạy lại tài liệu.",
+  ocr_unavailable: "OCR liên tiếp thất bại nên dừng. Thử lại sau.",
   file_too_large: "Tệp quá lớn. Giới hạn 8 MB mỗi tệp.",
   unsupported_file: "Chỉ nhận ảnh PNG, JPEG, WEBP hoặc tệp PDF.",
   unreadable_file: "Không đọc được tệp này. Thử chọn lại.",

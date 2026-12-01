@@ -1,6 +1,13 @@
 import { env, applyD1Migrations } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEMO_SAMPLES, demoAnalyze, demoModels, demoStatus } from "../src/demo";
+import {
+  DEMO_SAMPLES,
+  demoAnalyze,
+  demoDocumentJob,
+  demoDocumentStart,
+  demoModels,
+  demoStatus,
+} from "../src/demo";
 import type { Env } from "../src/types";
 
 const SAMPLE_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -305,5 +312,67 @@ describe("public demo", () => {
       demoEnv(),
     );
     expect(await missing.json()).toEqual({ error: "model_unavailable" });
+  });
+
+  describe("whole documents", () => {
+    const pdf = btoa("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+    const JOB = "0123456789abcdef0123456789abcdef";
+    const doc = (body: unknown) =>
+      new Request("https://demo.test/v1/demo/document", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+        body: JSON.stringify(body),
+      });
+
+    it("starts a job with an OCR page cap and charges the scanned pages", async () => {
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+        String(input).endsWith("/health")
+          ? HEALTH()
+          : new Response(
+              JSON.stringify({ job_id: JOB, pages_total: 50, text_layer_pages: 45, ocr_pages: 5, estimated_seconds: 30 }),
+              { status: 202 },
+            ),
+      );
+      const response = await demoDocumentStart(doc({ file: { data: pdf }, page_from: 2 }), demoEnv());
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({ job_id: JOB, ocr_pages: 5 });
+      const sent = JSON.parse(String((fetchSpy.mock.calls.find(([u]) => String(u).endsWith("/v1/documents")) as [string, RequestInit])[1].body));
+      expect(sent).toMatchObject({ max_ocr_pages: 30, page_from: 2, file: { mime: "application/pdf" } });
+      const usage = await env.DB.prepare("SELECT SUM(count) AS n FROM demo_usage").first<{ n: number }>();
+      expect(usage?.n).toBe(6); // one run plus five scanned pages
+    });
+
+    it("passes the page-cap refusal through", async () => {
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+        String(input).endsWith("/health")
+          ? HEALTH()
+          : new Response(JSON.stringify({ error: "too_many_pages", ocr_pages: 90, max_ocr_pages: 30 }), { status: 413 }),
+      );
+      const response = await demoDocumentStart(doc({ file: { data: pdf } }), demoEnv());
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: "too_many_pages", ocr_pages: 90, max_ocr_pages: 30 });
+    });
+
+    it("only accepts PDFs", async () => {
+      vi.spyOn(globalThis, "fetch");
+      const png = btoa(String.fromCharCode(0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13));
+      const response = await demoDocumentStart(doc({ file: { data: png } }), demoEnv());
+      expect(response.status).toBe(415);
+    });
+
+    it("proxies progress and results for a valid job id only", async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(new Response(JSON.stringify({ status: "running", pages_done: 3 }), { status: 200 }));
+      const ok = await demoDocumentJob(new Request("https://demo.test/x"), demoEnv(), JOB, "progress");
+      expect(await ok.json()).toMatchObject({ pages_done: 3 });
+      expect(String(fetchSpy.mock.calls[0][0])).toBe(`https://gateway.example/v1/documents/${JOB}`);
+      await demoDocumentJob(new Request("https://demo.test/x"), demoEnv(), JOB, "result");
+      expect(String(fetchSpy.mock.calls[1][0])).toBe(`https://gateway.example/v1/documents/${JOB}/result`);
+
+      const bad = await demoDocumentJob(new Request("https://demo.test/x"), demoEnv(), "../etc", "progress");
+      expect(bad.status).toBe(404);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
   });
 });

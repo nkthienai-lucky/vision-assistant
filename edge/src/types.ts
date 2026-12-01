@@ -57,5 +57,7 @@ export interface Env {
   DEMO_API_JSON_MODE?: string;
   DEMO_API_MAX_TOKENS_FIELD?: string;
   DEMO_API_DAILY_LIMIT?: string;
+  /** Scanned pages one whole-document job may OCR (default 30). */
+  DEMO_MAX_OCR_PAGES?: string;
   DEMO_RATE_LIMITER?: RateLimit;
 }

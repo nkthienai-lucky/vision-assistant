@@ -2,7 +2,7 @@ import type { Env, JobMessage, JobRow } from "./types";
 import { getJob, insertJob } from "./jobs";
 import { canUpload, createJob, type PrivacyMode } from "./policy";
 import { createUploadKey, presignPut } from "./storage";
-import { demoAnalyze, demoConfigured, demoModels, demoStatus } from "./demo";
+import { demoAnalyze, demoConfigured, demoDocumentJob, demoDocumentStart, demoModels, demoStatus } from "./demo";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -185,6 +185,11 @@ const worker = {
     // Public demo: samples or uploads, rate limited, secrets stay server-side.
     if (url.pathname === "/v1/demo/status" && request.method === "GET") return demoStatus(env);
     if (url.pathname === "/v1/demo/models" && request.method === "GET") return demoModels(env);
+    if (url.pathname === "/v1/demo/document" && request.method === "POST") return demoDocumentStart(request, env);
+    const job = /^\/v1\/demo\/document\/([^/]+)(\/result)?$/.exec(url.pathname);
+    if (job && (request.method === "GET" || (request.method === "DELETE" && !job[2]))) {
+      return demoDocumentJob(request, env, job[1], job[2] ? "result" : "progress");
+    }
     if (url.pathname === "/v1/demo/analyze" && request.method === "POST") return demoAnalyze(request, env);
     if (!authorized(request, env)) return json({ error: "unauthorized" }, 401, headers);
 
