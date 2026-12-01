@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -28,9 +28,10 @@ pub const MAX_RUNNING: usize = 2;
 const SLOT_WAIT: Duration = Duration::from_secs(300);
 /// Pages that fail in a row before the job gives up (OCR is down).
 const MAX_CONSECUTIVE_FAILURES: u32 = 3;
-/// Pause after each page so an interactive request can take the GPU slot
-/// between two pages (admission is non-blocking, so it needs a gap to win).
-const YIELD_BETWEEN_PAGES: Duration = Duration::from_millis(400);
+/// While an interactive request waits for the GPU, the job holds off between pages
+/// (bounded, so a stuck counter can never stall a job for long).
+const MAX_YIELD: Duration = Duration::from_secs(20);
+const YIELD_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -204,6 +205,14 @@ impl DocumentStore {
         }
     }
 
+    /// Jobs currently reading pages.
+    pub fn running_count(&self) -> usize {
+        self.lock()
+            .values()
+            .filter(|job| job.lock().status == JobStatus::Running)
+            .count()
+    }
+
     /// Whether a new job could start now (cheap pre-check before inspecting a PDF).
     pub fn has_capacity(&self) -> bool {
         self.lock()
@@ -314,6 +323,7 @@ pub async fn run<O, V>(
     scans: Vec<u32>,
     pipeline: Arc<ExtractionPipeline<O, V>>,
     scheduler: Arc<GpuScheduler>,
+    interactive_waiting: Arc<AtomicUsize>,
 ) where
     O: OcrRecognizer + 'static,
     V: VisionProvider + 'static,
@@ -329,11 +339,10 @@ pub async fn run<O, V>(
         }
         current = upcoming.next().map(|next| (next, render(&pdf, next)));
         let outcome = match rendering.await {
-            Ok(Ok(png)) => ocr_page(&job, &pipeline, &scheduler, png).await,
+            Ok(Ok(png)) => ocr_page(&job, &pipeline, &scheduler, &interactive_waiting, png).await,
             Ok(Err(code)) => Err(code),
             Err(_) => Err("internal_error".to_owned()),
         };
-        tokio::time::sleep(YIELD_BETWEEN_PAGES).await;
         match outcome {
             Ok(text) => {
                 failures = 0;
@@ -384,6 +393,7 @@ async fn ocr_page<O, V>(
     job: &Job,
     pipeline: &Arc<ExtractionPipeline<O, V>>,
     scheduler: &GpuScheduler,
+    interactive_waiting: &AtomicUsize,
     png: Vec<u8>,
 ) -> Result<String, String>
 where
@@ -395,6 +405,13 @@ where
     loop {
         if job.cancelled() {
             return Err("cancelled".to_owned());
+        }
+        // Interactive requests go first: hold off while one is waiting for the slot.
+        let yielding_since = Instant::now();
+        while interactive_waiting.load(Ordering::Relaxed) > 0
+            && yielding_since.elapsed() < MAX_YIELD
+        {
+            tokio::time::sleep(YIELD_POLL).await;
         }
         let (pipeline, png) = (Arc::clone(pipeline), Arc::clone(&png));
         match scheduler

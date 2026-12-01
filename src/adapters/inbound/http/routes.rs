@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::{
     Json, Router,
@@ -28,6 +30,9 @@ pub struct AppState<O, V> {
     pipeline: Arc<ExtractionPipeline<O, V>>,
     scheduler: Arc<GpuScheduler>,
     documents: Arc<DocumentStore>,
+    /// Interactive requests currently waiting for the GPU slot; document jobs
+    /// hold off between pages while this is above zero.
+    interactive_waiting: Arc<AtomicUsize>,
 }
 
 impl<O, V> Clone for AppState<O, V> {
@@ -36,6 +41,7 @@ impl<O, V> Clone for AppState<O, V> {
             pipeline: Arc::clone(&self.pipeline),
             scheduler: Arc::clone(&self.scheduler),
             documents: Arc::clone(&self.documents),
+            interactive_waiting: Arc::clone(&self.interactive_waiting),
         }
     }
 }
@@ -46,7 +52,12 @@ impl<O: OcrRecognizer + 'static, V: VisionProvider + 'static> AppState<O, V> {
             pipeline: Arc::new(pipeline),
             scheduler: Arc::new(scheduler),
             documents: Arc::new(DocumentStore::default()),
+            interactive_waiting: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    pub(super) fn interactive_waiting(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.interactive_waiting)
     }
 
     pub(super) fn documents(&self) -> Arc<DocumentStore> {
@@ -193,14 +204,8 @@ where
     O: OcrRecognizer + 'static,
     V: VisionProvider + 'static,
 {
-    let pipeline = Arc::clone(&state.pipeline);
     let request_id = request.request_id.clone();
-    let response = state
-        .scheduler
-        .try_run(move || {
-            let pipeline = Arc::clone(&pipeline);
-            async move { pipeline.run(request).await }
-        })
+    let response = run_with_priority(&state, request)
         .await
         .map_err(ApiError::from)?;
     let response = response.map_err(|error| {
@@ -209,6 +214,59 @@ where
         ApiError::from(error)
     })?;
     Ok(Json(response))
+}
+
+/// How long an interactive request waits for the GPU while a document job runs.
+const INTERACTIVE_WAIT: Duration = Duration::from_secs(20);
+const INTERACTIVE_POLL: Duration = Duration::from_millis(100);
+
+/// Registers a waiting interactive request; unregisters on drop (also on cancel).
+struct WaitGuard(Arc<AtomicUsize>);
+
+impl WaitGuard {
+    fn new(counter: Arc<AtomicUsize>) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for WaitGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Admit an interactive request. When the GPU is busy only because a document
+/// job holds it, wait (the job yields between pages) instead of failing fast;
+/// with no job running a saturated GPU is still reported immediately.
+async fn run_with_priority<O, V>(
+    state: &AppState<O, V>,
+    request: AnalyzeRequest,
+) -> Result<Result<AnalyzeResponse, PipelineError>, SchedulerError>
+where
+    O: OcrRecognizer + 'static,
+    V: VisionProvider + 'static,
+{
+    let request = Arc::new(request);
+    let deadline = Instant::now() + INTERACTIVE_WAIT;
+    let mut waiting = None;
+    loop {
+        let (pipeline, shared) = (Arc::clone(&state.pipeline), Arc::clone(&request));
+        let attempt = state
+            .scheduler
+            .try_run(move || async move { pipeline.run((*shared).clone()).await })
+            .await;
+        match attempt {
+            Err(SchedulerError::Saturated)
+                if state.documents.running_count() > 0 && Instant::now() < deadline =>
+            {
+                waiting
+                    .get_or_insert_with(|| WaitGuard::new(Arc::clone(&state.interactive_waiting)));
+                tokio::time::sleep(INTERACTIVE_POLL).await;
+            }
+            other => return other,
+        }
+    }
 }
 
 /// Content-free structured errors. Provider and validation details stay in

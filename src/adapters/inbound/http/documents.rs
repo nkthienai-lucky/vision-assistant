@@ -124,6 +124,7 @@ where
             scans.clone(),
             pipeline,
             state.scheduler(),
+            state.interactive_waiting(),
         ));
         // A panic inside the job must not leave it "running" forever.
         let watched = Arc::clone(&job);

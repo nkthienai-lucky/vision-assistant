@@ -103,3 +103,34 @@ pub fn pipeline() -> (ExtractionPipeline<FixedOcr, EchoVlm>, Seen) {
     );
     (pipeline, seen)
 }
+
+/// OCR that takes a fixed time, to hold the GPU slot like a real page does.
+pub struct SlowOcr(pub std::time::Duration);
+
+impl OcrRecognizer for SlowOcr {
+    async fn recognize(&self, _image: &[u8]) -> Result<OcrResult, ProviderError> {
+        tokio::time::sleep(self.0).await;
+        Ok(OcrResult {
+            text: OCR_TEXT.to_owned(),
+            regions: Vec::new(),
+            model_id: "slow-ocr".to_owned(),
+            latency_ms: self.0.as_millis() as u64,
+        })
+    }
+
+    fn endpoint_is_local(&self) -> bool {
+        true
+    }
+}
+
+pub fn pipeline_with_slow_ocr(delay_ms: u64) -> ExtractionPipeline<SlowOcr, EchoVlm> {
+    ExtractionPipeline::new(
+        ProviderKind::Mock,
+        SlowOcr(std::time::Duration::from_millis(delay_ms)),
+        EchoVlm {
+            seen: Seen::default(),
+        },
+        Limits::default(),
+        Arc::new(NoTrace),
+    )
+}
