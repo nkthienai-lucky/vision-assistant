@@ -565,3 +565,101 @@ export async function demoDocumentJob(
   if (payload === null || typeof payload !== "object") return json({ error: "gateway_error" }, 502);
   return json(payload, upstream.ok ? upstream.status : upstream.status === 401 ? 502 : upstream.status);
 }
+
+const DEFAULT_INTERNAL_DAILY_LIMIT = 50;
+
+async function constantTimeTokenMatch(supplied: string, expected: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(supplied)),
+    crypto.subtle.digest("SHA-256", enc.encode(expected)),
+  ]);
+  const va = new Uint8Array(a);
+  const vb = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < va.length; i += 1) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+
+/**
+ * Internal service-binding endpoint for knowledge-assistant.
+ * Guarded by X-Internal-Token (fail closed) and a dedicated daily quota (no IP limit).
+ */
+export async function internalAnalyze(request: Request, env: Env): Promise<Response> {
+  const expected = env.INTERNAL_SERVICE_TOKEN?.trim();
+  const supplied = request.headers.get("x-internal-token") ?? "";
+  if (!expected || !supplied || !(await constantTimeTokenMatch(supplied, expected))) {
+    return json({ error: "unauthorized" }, 401);
+  }
+  if (!env.DEMO_GATEWAY_URL || !env.DEMO_GATEWAY_TOKEN) {
+    return json({ error: "demo_unavailable" }, 503);
+  }
+
+  const declared = Number.parseInt(request.headers.get("content-length") ?? "0", 10);
+  if (declared > MAX_BODY_CHARS) return json({ error: "file_too_large" }, 413);
+  const input = await readBody(request);
+  if (!input || typeof input.file !== "object" || input.file === null || Array.isArray(input.file)) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  const file = input.file as Json;
+  const data = typeof file.data === "string" ? file.data.trim() : "";
+  const schema = SCHEMAS.find((candidate) => candidate === input.schema_id) ?? "invoice_v1";
+  if (data === "" || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.slice(-64)) || data.length % 4 !== 0) {
+    return json({ error: "invalid_request" }, 400);
+  }
+  if (decodedLength(data) > MAX_UPLOAD_BYTES) return json({ error: "file_too_large" }, 413);
+  const mime = sniffMime(data);
+  if (!mime) return json({ error: "unsupported_file" }, 415);
+
+  const day = new Date().toISOString().slice(0, 10);
+  if (!(await withinBudget(env, `${day}:internal`, dailyCap(env.INTERNAL_DAILY_LIMIT, DEFAULT_INTERNAL_DAILY_LIMIT)))) {
+    return json({ error: "daily_limit_reached" }, 429);
+  }
+
+  const verify = input.verify === true;
+  await fetch(gatewayUrl(env, "/health"), { signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }).catch(() => undefined);
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(gatewayUrl(env, "/v1/analyze"), {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${env.DEMO_GATEWAY_TOKEN}`,
+      },
+      body: JSON.stringify({
+        request_id: `ka-${crypto.randomUUID()}`,
+        task: "document_extraction",
+        privacy_mode: "explicit_consent",
+        image: { bytes: data, mime },
+        prompt: schema === "receipt_v1" ? "Extract the receipt fields as JSON." : "Extract the invoice fields as JSON.",
+        schema_id: schema,
+        verify,
+        options: {},
+      }),
+      signal: AbortSignal.timeout(ANALYZE_TIMEOUT_MS),
+    });
+  } catch (cause) {
+    const timedOut = cause instanceof Error && cause.name === "TimeoutError";
+    return json({ error: timedOut ? "gateway_timeout" : "gateway_unreachable" }, timedOut ? 504 : 502);
+  }
+
+  const payload: unknown = await upstream.json().catch(() => null);
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    return json({ error: "invalid_gateway_response" }, 502);
+  }
+  const body = payload as Json;
+  if (!upstream.ok) {
+    const code = typeof body.error === "string" ? body.error : "gateway_error";
+    return json({ error: code }, upstream.status === 401 ? 502 : upstream.status);
+  }
+  return json({
+    model: body.model,
+    provider: typeof body.provider === "string" ? body.provider : null,
+    latency_ms: body.latency_ms,
+    needs_review: body.needs_review,
+    warnings: body.warnings ?? [],
+    structured: body.structured ?? null,
+    verification: body.verification,
+  });
+}

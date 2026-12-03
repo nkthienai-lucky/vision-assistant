@@ -1,6 +1,6 @@
 # Trạng thái hiện tại — vision-assistant
 
-Last updated: 2026-12-01, commit d149b5a (xem `git log` cho các commit sau đó)
+Last updated: 2026-12-03 (added internal service-binding endpoint `/v1/internal/analyze`; see `git log -1`)
 
 Khi đổi code, cập nhật: README.md, STATUS.md, LESSONS.md, .env.example, comment trong wrangler/modal, roadmap docs
 (`AI-Engineer-Roadmap/docs/cores/04-VLM/06-project-vision-assistant.md`, `07-resources-and-common-pitfalls.md`).
@@ -15,8 +15,8 @@ Khi đổi code, cập nhật: README.md, STATUS.md, LESSONS.md, .env.example, c
 | GPU gateway | Modal app `vision-assistant-gateway` (`modal/gateway_app.py`), `max_containers=1`, tắt sau 120 s rảnh |
 | Modal Volume | `vision-assistant-cuda-cache` (cache JIT CUDA) |
 | Secret Modal | `vision-gateway-demo` (khoá `GATEWAY_AUTH_TOKEN`) |
-| Secret Worker | `DEMO_GATEWAY_URL`, `DEMO_GATEWAY_TOKEN`, `DEMO_API_KEY`, `DEMO_API_BASE_URL`, `DEMO_API_MODEL` |
-| Biến tuỳ chọn | `DEMO_API_DAILY_LIMIT` (mặc định 100/ngày), `DEMO_MAX_OCR_PAGES` (mặc định 30) |
+| Secret Worker | `DEMO_GATEWAY_URL`, `DEMO_GATEWAY_TOKEN`, `DEMO_API_KEY`, `DEMO_API_BASE_URL`, `DEMO_API_MODEL`, `INTERNAL_SERVICE_TOKEN` |
+| Biến tuỳ chọn | `DEMO_API_DAILY_LIMIT` (mặc định 100/ngày), `DEMO_MAX_OCR_PAGES` (mặc định 30), `INTERNAL_DAILY_LIMIT` (mặc định 50/ngày) |
 
 Trạng thái git: xem `git status -sb`; nhật ký thay đổi ở `git log --oneline`.
 
@@ -31,7 +31,7 @@ Trạng thái git: xem `git status -sb`; nhật ký thay đổi ở `git log --o
 - PDF 40 trang có lớp chữ: 5.3 s, 0 OCR. PDF 6 trang (2 quét): 12.9 s lần đầu, 5.5 s khi ấm. 31 trang quét: `too_many_pages` (413). Trang 3–5 chạy đúng. Job id lạ: `job_not_found`.
 - Gateway local (RTX 5060): model từ xa chạy khi có đồng ý; `local_strict` -> 403 `policy_denied`; khoá sai -> 502 `remote_auth_failed`; base_url 127.0.0.1 -> 400 `remote_model_rejected`; khoá không có trong log. Request local đầu tiên 67 s (nạp model nguội).
 - UI end-to-end bằng Chromium headless: 11/11 bước, 0 lỗi console (chi tiết ở README).
-- Test: `cargo test` xanh (gồm `tests/remote_model.rs`, `pdf_input.rs`, `documents.rs`), clippy/fmt sạch, edge vitest 46 pass, ui vitest 60 pass.
+- Test: `cargo test` xanh (gồm `tests/remote_model.rs`, `pdf_input.rs`, `documents.rs`), clippy/fmt sạch, edge vitest 51 pass (bao gồm `/v1/internal/analyze` auth + daily quota), ui vitest 60 pass.
 
 ## Chưa xác minh / còn mở
 

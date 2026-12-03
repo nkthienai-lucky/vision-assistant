@@ -31,7 +31,9 @@
     "ALLOWED_ORIGIN": "http://localhost:5173"
   },
   // Public demo: `wrangler deploy --env demo`. Serves the built UI (ui/dist) and
-  // /v1/demo/* (samples, uploads up to 8 MB, whole-document PDFs, model presets);
+  // /v1/demo/* (samples, uploads up to 8 MB, whole-document PDFs, model presets)
+  // plus /v1/internal/analyze (service-binding endpoint for knowledge-assistant,
+  // guarded by INTERNAL_SERVICE_TOKEN and INTERNAL_DAILY_LIMIT, default 50/day);
   // no R2 or Queue, so the private job routes answer 503. Secrets (wrangler secret
   // put --env demo): DEMO_GATEWAY_URL, DEMO_GATEWAY_TOKEN, and optionally
   // DEMO_API_KEY. The hosted-API preset ("api" in the model picker) is off unless

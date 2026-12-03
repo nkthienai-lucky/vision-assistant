@@ -8,6 +8,7 @@ import {
   demoModels,
   demoStatus,
 } from "../src/demo";
+import worker from "../src/index";
 import type { Env } from "../src/types";
 
 const SAMPLE_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
@@ -429,5 +430,68 @@ describe("public demo", () => {
       codes.add((await demoDocumentJob(new Request("https://demo.test/x", { headers: { "cf-connecting-ip": "198.51.100.20" } }), demoEnv(), job, "progress")).status);
     }
     expect([...codes].sort()).toEqual([200, 429]);
+  });
+
+  it("internal endpoint requires valid X-Internal-Token and enforces dedicated daily quota", async () => {
+    const pngBase64 = btoa("\x89PNG\r\n\x1a\n" + "a".repeat(32));
+    const unauth = await worker.fetch(
+      new Request("https://demo.test/v1/internal/analyze", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ file: { data: pngBase64 }, schema_id: "invoice_v1" }),
+      }),
+      { ...env, DEMO_GATEWAY_URL: "https://gw.test", DEMO_GATEWAY_TOKEN: "gw-tok", INTERNAL_SERVICE_TOKEN: "sec-123" } as unknown as Env,
+    );
+    expect(unauth.status).toBe(401);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            model: "gemma4:e4b",
+            provider: "modal",
+            latency_ms: 420,
+            needs_review: false,
+            warnings: [],
+            structured: { total: "100000" },
+            verification: { passed: true },
+          }),
+          { status: 200 },
+        ),
+      );
+    const ok = await worker.fetch(
+      new Request("https://demo.test/v1/internal/analyze", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-internal-token": "sec-123" },
+        body: JSON.stringify({ file: { data: pngBase64 }, schema_id: "invoice_v1" }),
+      }),
+      {
+        ...env,
+        DEMO_GATEWAY_URL: "https://gw.test",
+        DEMO_GATEWAY_TOKEN: "gw-tok",
+        INTERNAL_SERVICE_TOKEN: "sec-123",
+        INTERNAL_DAILY_LIMIT: "1",
+      } as unknown as Env,
+    );
+    expect(ok.status).toBe(200);
+    expect((await ok.json()) as Record<string, unknown>).toMatchObject({ structured: { total: "100000" } });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    const over = await worker.fetch(
+      new Request("https://demo.test/v1/internal/analyze", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-internal-token": "sec-123" },
+        body: JSON.stringify({ file: { data: pngBase64 }, schema_id: "invoice_v1" }),
+      }),
+      {
+        ...env,
+        DEMO_GATEWAY_URL: "https://gw.test",
+        DEMO_GATEWAY_TOKEN: "gw-tok",
+        INTERNAL_SERVICE_TOKEN: "sec-123",
+        INTERNAL_DAILY_LIMIT: "1",
+      } as unknown as Env,
+    );
+    expect(over.status).toBe(429);
   });
 });

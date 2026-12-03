@@ -2,7 +2,7 @@ import type { Env, JobMessage, JobRow } from "./types";
 import { getJob, insertJob } from "./jobs";
 import { canUpload, createJob, type PrivacyMode } from "./policy";
 import { createUploadKey, presignPut } from "./storage";
-import { demoAnalyze, demoConfigured, demoDocumentJob, demoDocumentStart, demoModels, demoStatus } from "./demo";
+import { demoAnalyze, demoConfigured, demoDocumentJob, demoDocumentStart, demoModels, demoStatus, internalAnalyze } from "./demo";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
@@ -192,6 +192,7 @@ const worker = {
       return demoDocumentJob(request, env, job[1], job[2] ? "result" : "progress");
     }
     if (url.pathname === "/v1/demo/analyze" && request.method === "POST") return demoAnalyze(request, env);
+    if (url.pathname === "/v1/internal/analyze" && request.method === "POST") return internalAnalyze(request, env);
     if (!authorized(request, env)) return json({ error: "unauthorized" }, 401, headers);
 
     if (url.pathname === "/v1/uploads" && request.method === "POST") {

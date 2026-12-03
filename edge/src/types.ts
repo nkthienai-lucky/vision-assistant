@@ -63,4 +63,8 @@ export interface Env {
   DEMO_RATE_LIMITER?: RateLimit;
   /** Per-IP limiter for polling/cancelling document jobs; absent in tests. */
   DEMO_POLL_LIMITER?: RateLimit;
+  /** Secret shared with knowledge-assistant service binding for /v1/internal/analyze. */
+  INTERNAL_SERVICE_TOKEN?: string;
+  /** Daily budget for /v1/internal/analyze calls (default 50). */
+  INTERNAL_DAILY_LIMIT?: string;
 }

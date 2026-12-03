@@ -17,6 +17,7 @@ Mỗi mục: ngày, chuyện gì xảy ra, vì sao, lần sau làm gì.
 
 - 2026-12-01 — Cờ lỗi dấu tên (`supplier_name diacritics differ from OCR text`, cảnh báo nhẹ, không ép đọc lại): trên bản công khai receipt-06 giờ hiện cờ cho "BÃY" mà trước đó im lặng. Lần sau: lỗi im lặng biết trước thì thêm tín hiệu cảnh báo rẻ thay vì chờ model tốt hơn.
 - 2026-12-01 — Phân công subagent theo model lần hai (sonnet vá Worker, sonnet sửa PDF/cancel, opus thiết kế cờ dấu, sonnet chạy Python/PDF thật bằng uv, sonnet khảo sát OCR): cả 5 xong, tôi tích hợp và kiểm lại; subagent PDF thật tìm ra một lỗi helper (trang một ký tự lặp bị coi là có chữ).
+- 2026-12-03 — Thêm endpoint nội bộ `POST /v1/internal/analyze` cho service binding từ `knowledge-assistant` (dùng `X-Internal-Token` so sánh hằng thời gian + ngân sách ngày riêng `INTERNAL_DAILY_LIMIT=50`, giữ nguyên hành vi demo công khai).
 
 ## FAILURE
 
